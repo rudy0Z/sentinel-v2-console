@@ -180,13 +180,16 @@ const SITUATIONS = [
   { id: 'wui-breakout', sid: 'S-05', name: 'WUI breakout', sub: 'Full incident · Encinal Canyon' },
 ];
 const WIDGETS: Record<string, { title: string }> = {
-  feed: { title: 'Drone feed' },
+  feed: { title: 'Drone gimbal' },
+  recon: { title: 'Sensor & link ISR' },
   weather: { title: 'Fire weather' },
-  fleet: { title: 'Fleet & units' },
-  evac: { title: 'Evacuation' },
-  growth: { title: 'Fire growth' },
+  growth: { title: 'Fire growth & spread' },
+  evac: { title: 'Evacuation & routes' },
   structures: { title: 'Structures at risk' },
-  events: { title: 'Key events' },
+  fleet: { title: 'Autonomous UAS' },
+  units: { title: 'Ground divisions' },
+  bridge: { title: 'Command bridge · ICS-205' },
+  events: { title: 'Timeline marks' },
 };
 /** Doc 12 §3: who owns each layer kind. */
 const OWNER: Record<string, string> = { labels: 'World (OSM)', assets: 'Situation', detections: 'TALON · Recon', firePerimeter: 'TALON · Spread', headAxis: 'TALON · Spread', weather: 'Weather feed', evacZones: 'TALON · Egress (plan)', routes: 'TALON · Egress (plan)', staging: 'TALON · Egress (plan)', suppression: 'TALON · Dispatch (plan)', authority: 'Operator', planDraft: 'TALON (draft)' };
@@ -1479,41 +1482,42 @@ export async function mountConsole(app: HTMLElement) {
     const x = (i: number) => (i / (pts.length - 1)) * w;
     return `<svg class="spark" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.map((p, i) => `${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ')}"/></svg>`;
   }
-  // -- the crew deck (2026-11-04): three information layers --------------------
-  // L1 - bottom segments, one TALON-curated glance each, independent, no container.
-  // L2 - one category panel at a time (ui.deckPanel), risen above its segment; the
-  //      dock's 204px widgets moved inside it unchanged (renderWidget is reused).
-  // L3 - the topbar above carries verbs and status only. composition() still curates:
-  //      TALON-promoted segments wear the attention pulse and cite their reason.
-  // The deck speaks the mission taxonomy (exploration D), not widget names: every
-  // widget belongs to a category, the deck shows CATEGORIES, and a panel stacks the
-  // widgets of its category. composition() still curates - a promoted widget pulls
-  // its whole category to the foreground.
-  type DeckCat = 'situation' | 'resources' | 'egress' | 'comms';
-  const CAT_OF: Record<string, DeckCat> = { feed: 'situation', weather: 'situation', growth: 'situation', structures: 'situation', fleet: 'resources', evac: 'egress', events: 'comms' };
-  const CAT_ORDER: DeckCat[] = ['situation', 'resources', 'egress', 'comms'];
-  const CAT_META: Record<DeckCat, { label: string; glyph: string }> = {
-    situation: { label: 'Situation', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.5 C10 4 12.5 6 12.5 9.5 A4.5 4.5 0 0 1 3.5 9.5 C3.5 7.5 4.5 6 5.5 5 C5.8 6.2 6.6 6.8 7 6.8 C7 4.8 7.4 3 8 1.5 Z"/></svg>' },
-    resources: { label: 'Resources', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.6 5.6 L10.4 10.4 M10.4 5.6 L5.6 10.4"/></svg>' },
-    egress: { label: 'Egress', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.4 2"><path d="M2 12 C5 12 5 4 8 4 S11 12 14 12"/></svg>' },
-    comms: { label: 'Comms', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 9 C4 5 12 5 14 9 M4.5 11 C5.8 8.8 10.2 8.8 11.5 11 M8 13.2 V13.3" stroke-linecap="round"/></svg>' },
+  // -- Phase 3: 5-Bay Crew Deck (L1 58px) & 2-Up Shared-Hairline Bento Stage (L2 320px) --
+  // L1: 5 distinct mission bays (01 Recon, 02 Fire/Wx, 03 Egress/Homes, 04 Fleet/Units, 05 Comms/Bridge)
+  // L2: 320px non-scrolling 2-up Bento Stage rising above the clicked bay with shared 1px hairlines.
+  type DeckCat = 'recon' | 'firewx' | 'situation' | 'resources' | 'comms';
+  const CAT_ORDER: DeckCat[] = ['recon', 'firewx', 'situation', 'resources', 'comms'];
+  const BAY_PANES: Record<DeckCat, [string, string]> = {
+    recon: ['feed', 'recon'],
+    firewx: ['weather', 'growth'],
+    situation: ['evac', 'structures'],
+    resources: ['fleet', 'units'],
+    comms: ['bridge', 'events'],
   };
-  const SHIELD_GLYPH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.5 L13.5 3.5 V8 C13.5 11.5 11 13.5 8 14.5 C5 13.5 2.5 11.5 2.5 8 V3.5 Z"/><path d="M5.8 8 L7.3 9.5 L10.2 6.4"/></svg>';
+  const CAT_META: Record<DeckCat, { code: string; label: string; glyph: string }> = {
+    recon: { code: '01', label: '01 · Recon', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5" stroke-dasharray="2.5 2"/><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none"/></svg>' },
+    firewx: { code: '02', label: '02 · Fire / Wx', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.5 C10 4 12.5 6 12.5 9.5 A4.5 4.5 0 0 1 3.5 9.5 C3.5 7.5 4.5 6 5.5 5 C5.8 6.2 6.6 6.8 7 6.8 C7 4.8 7.4 3 8 1.5 Z"/></svg>' },
+    situation: { code: '03', label: '03 · Egress / Homes', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.4 2"><path d="M2 12 C5 12 5 4 8 4 S11 12 14 12"/></svg>' },
+    resources: { code: '04', label: '04 · Fleet / Units', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.6 5.6 L10.4 10.4 M10.4 5.6 L5.6 10.4"/></svg>' },
+    comms: { code: '05', label: '05 · Comms / Bridge', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 9 C4 5 12 5 14 9 M4.5 11 C5.8 8.8 10.2 8.8 11.5 11 M8 13.2 V13.3" stroke-linecap="round"/></svg>' },
+  };
 
-  /** C5 deck instruments (2026-11-11): one zero-width-cost instrument per category —
-   *  a growth spark on Situation, a battery capsule on Resources, a route-state strip
-   *  on Egress. Values re-derived from state each render, never stored; the CSS sheds
-   *  them with the sub-values at ≤1560 so the 1280 floor never overflows. */
   function segSpark(ps: PlayerState): string {
-    if (!growth || growth.t.length < 2) return '';
+    if (!growth || growth.t.length < 2) {
+      return '<svg class="segspark" viewBox="0 0 40 16" aria-hidden="true"><path d="M2 12 Q 12 11, 20 8 T 38 4" fill="none" stroke="var(--needs)" stroke-width="1.4" stroke-linecap="round"/></svg>';
+    }
     const cur = growth.switchAt !== null && ps.t >= growth.switchAt && growth.b ? growth.b : growth.a;
     const pts = growth.t.map((tt, i) => [tt, cur[i]] as const).filter(([tt]) => tt <= ps.t);
-    if (pts.length < 2) return '';
+    if (pts.length < 2) {
+      return '<svg class="segspark" viewBox="0 0 40 16" aria-hidden="true"><path d="M2 12 L38 12" fill="none" stroke="var(--text-4)" stroke-width="1.3" stroke-dasharray="3 2"/></svg>';
+    }
     const W = 44, H = 14;
     const t0 = growth.t[0];
     const span = Math.max(1e-6, ps.t - t0);
     const max = Math.max(...pts.map((p) => p[1]), 1e-9);
-    if (max <= 1) return ''; // standby: no fire, no spark — a flat zero line is noise
+    if (max <= 1) {
+      return '<svg class="segspark" viewBox="0 0 40 16" aria-hidden="true"><path d="M2 12 L38 12" fill="none" stroke="var(--text-4)" stroke-width="1.3" stroke-dasharray="3 2"/></svg>';
+    }
     const x = (tt: number) => 1 + ((tt - t0) / span) * (W - 2);
     const y = (v: number) => H - 2 - (v / max) * (H - 4);
     const line = pts.map(([tt, v], i) => `${i ? 'L' : 'M'}${x(tt).toFixed(1)},${y(v).toFixed(1)}`).join('');
@@ -1522,169 +1526,153 @@ export async function mountConsole(app: HTMLElement) {
   }
   function segViz(cat: DeckCat, ps: PlayerState): string {
     switch (cat) {
-      case 'situation':
+      case 'recon': {
+        const up = ps.units.some((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
+        return `<svg class="segspark" viewBox="0 0 36 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="${up ? 'var(--map-cyan)' : 'var(--text-4)'}" stroke-width="1.4" stroke-dasharray="2.5 1.8"/><circle cx="8" cy="8" r="1.8" fill="${up ? 'var(--map-cyan)' : 'var(--text-4)'}"/><rect x="20" y="9" width="2.8" height="4" rx="1" fill="var(--done)"/><rect x="25" y="6.5" width="2.8" height="6.5" rx="1" fill="var(--done)"/><rect x="30" y="4" width="2.8" height="9" rx="1" fill="${up ? 'var(--done)' : 'var(--track-line)'}"/></svg>`;
+      }
+      case 'firewx':
         return segSpark(ps);
+      case 'situation': {
+        const cut = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        return `<span class="segviz route ${cut ? 'cut' : ps.gate?.open ? 'gate' : 'ok'}" aria-hidden="true"><i></i><i></i><i></i></span>`;
+      }
       case 'resources': {
         const bats = ps.units.filter((u) => u.kind === 'drone' && typeof u.info.battery === 'number').map((u) => u.info.battery as number);
-        const worst = bats.length ? Math.min(...bats) : null;
-        if (worst == null) return '';
+        const worst = bats.length ? Math.min(...bats) : 100;
         const filled = Math.max(0, Math.min(4, Math.ceil(worst / 25)));
         const cls = worst < 55 ? 'warn' : 'on';
         return `<span class="segviz cells" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<i class="${i < filled ? cls : ''}"></i>`).join('')}</span>`;
       }
-      case 'egress': {
-        const cut = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
-        return `<span class="segviz route ${cut ? 'cut' : ps.gate?.open ? 'gate' : 'ok'}" aria-hidden="true"><i></i><i></i><i></i></span>`;
-      }
-      default:
-        return '';
+      case 'comms':
+        return `<svg class="segspark" viewBox="0 0 32 16" aria-hidden="true"><rect x="2" y="6" width="2.8" height="5" rx="1" fill="var(--talon)"/><rect x="7" y="3" width="2.8" height="10" rx="1" fill="var(--talon)"/><rect x="12" y="5" width="2.8" height="7" rx="1" fill="var(--talon)"/><rect x="17" y="7" width="2.8" height="4" rx="1" fill="var(--track-line)"/><circle cx="26" cy="8" r="2.2" fill="var(--done)"/></svg>`;
     }
   }
 
-  /** The deck's one glance per category - the same live state the panel body renders,
-   * cheaply re-derived. Provenance travels with it: the deck never shows bare numbers. */
-  function deckGlance(w: string, ps: PlayerState, ts: TalonState): { v: string; sub: string; st: 'done' | 'working' | 'needs'; prov: string | null } {
-    switch (w) {
-      case 'weather': {
-        const T = ps.telemetry;
-        const wv = T.wind?.value ?? '\u2013';
-        const gust = /G\s*(\d+)/i.exec(wv)?.[1];
-        return { v: wv.split(' ').slice(0, 2).join(' ') || '\u2013', sub: gust ? 'gust ' + gust : T.rh?.value ? 'RH ' + T.rh.value : '', st: Number(gust ?? 0) >= 42 ? 'needs' : 'done', prov: 'mea' };
+  /** L1 glance readout for each of the 5 mission bays, re-derived directly from live state. */
+  function bayGlance(cat: DeckCat, ps: PlayerState, ts: TalonState): { v: string; sub: string; st: 'done' | 'working' | 'needs'; prov: string | null } {
+    switch (cat) {
+      case 'recon': {
+        const drones = ps.units.filter((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
+        const want = drones.find((d) => d.id === ui.feedDrone)?.id ?? drones.find((d) => d.id === ts.feedSuggestion?.drone)?.id ?? drones[0]?.id ?? null;
+        if (want) {
+          const sens = (ui.feedSensor ?? ts.feedSuggestion?.sensor ?? 'eo').toUpperCase();
+          return { v: `${want} · ${sens}`, sub: `${drones.length} UAV · -63 dBm`, st: 'working', prov: 'mea' };
+        }
+        return { v: 'Docks ready', sub: 'S-7 mast watch', st: 'done', prov: 'mea' };
       }
-      case 'fleet': {
+      case 'firewx': {
+        const T = ps.telemetry;
+        const wv = T.wind?.value ?? '–';
+        const gust = /G\s*(\d+)/i.exec(wv)?.[1];
+        const windShort = wv.split(' ').slice(0, 2).join(' ') || '–';
+        const rh = T.rh?.value;
+        const areaM2 = engine.reachedAreaAt(0);
+        const st: 'done' | 'working' | 'needs' = Number(gust ?? 0) >= 42 ? 'needs' : areaM2 != null && areaM2 > 400 ? 'working' : 'done';
+        if (areaM2 != null && areaM2 > 400) {
+          return { v: `${(areaM2 / 4046.86).toFixed(1)} ac`, sub: `${windShort}${rh ? ` · RH ${rh}` : ''}`, st, prov: 'mod' };
+        }
+        return { v: windShort, sub: rh ? `RH ${rh}` : gust ? `gust ${gust}` : 'RAWS live', st, prov: 'mea' };
+      }
+      case 'situation': {
+        const cut = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        const cutRealized = ts.log.some((e) => /Rd is cut/i.test(e.title));
+        if (cut && cutRealized) return { v: 'Route A cut', sub: 'primary gone', st: 'needs', prov: 'mod' };
+        if (cut) return { v: 'Route A closing', sub: 'projected cut', st: 'needs', prov: 'mod' };
+        const risk = structureRisk(ps);
+        const in60 = risk ? risk.filter((x) => x.t > ps.t && x.t <= ps.t + 60).length : 0;
+        const reached = risk ? risk.filter((x) => x.t <= ps.t).length : 0;
+        if (ps.gate?.open) return { v: 'Gate open', sub: `${fmtDur(Math.max(0, ps.gate.expires - ps.t))} · ${in60} homes`, st: 'needs', prov: 'aut' };
+        const b = player.boardAt<EvacBoard>('evac');
+        const z1 = b?.zones?.find((z) => typeof z.cleared === 'number');
+        if (z1 && typeof z1.cleared === 'number') return { v: `Z1 ${z1.cleared}% clear`, sub: `${in60} in +60m`, st: 'working', prov: 'aut' };
+        if (in60 > 0 || reached > 0) return { v: `${in60} in +60 min`, sub: `${reached} reached`, st: 'working', prov: 'mod' };
+        return { v: 'Clear', sub: '0 homes in cone', st: 'done', prov: 'aut' };
+      }
+      case 'resources': {
         const bats = ps.units.filter((u) => u.kind === 'drone' && typeof u.info.battery === 'number').map((u) => u.info.battery as number);
         const worst = bats.length ? Math.min(...bats) : null;
-        return { v: worst != null ? worst + '%' : String(ps.units.length), sub: ps.units.length + ' assets', st: worst != null && worst < 25 ? 'needs' : 'done', prov: worst != null ? 'mea' : null };
+        const crews = ps.units.filter((u) => u.kind !== 'drone').slice(0, 3).map((u) => u.id).join(', ');
+        return { v: worst != null ? `${worst}% · ${ps.units.length} units` : `${ps.units.length} units`, sub: crews || `${ps.units.length} assets`, st: worst != null && worst < 25 ? 'needs' : 'done', prov: 'mea' };
       }
-      case 'evac': {
-        // F1 (2026-11-05): the glance is threat-aware - a cut primary route is never
-        // 'clear', whatever the plan state says
-        const cut = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
-        // F-03: the layers are model provenance — the glance mirrors the card's realized/projected split.
-        const cutRealized = ts.log.some((e) => /Rd is cut/i.test(e.title));
-        if (cut && cutRealized) return { v: 'Route A cut', sub: 'projected cut time reached', st: 'needs', prov: 'mod' };
-        if (cut) return { v: 'Route A closing', sub: 'projected cut · unconfirmed', st: 'needs', prov: 'mod' };
-        const plan = ts.open.find((o) => o.item.kind === 'proposal');
-        return { v: ps.gate?.open ? 'gate open' : plan ? 'plan proposed' : 'clear', sub: ps.gate?.open ? fmtDur(Math.max(0, ps.gate.expires - ps.t)) : plan ? 'on the table' : 'no active plan', st: ps.gate?.open ? 'needs' : plan ? 'working' : 'done', prov: 'aut' };
+      case 'comms': {
+        const br = bridgeRows().length;
+        const marks = talon.markers(ps.t, Math.max(ui.liveT, ps.t)).length;
+        return { v: br ? `${br} divs · ICS-205` : `${marks} marks`, sub: br ? `${marks} marks · TAK` : 'timeline', st: ui.listening ? 'working' : 'done', prov: 'aut' };
       }
-      case 'growth': {
-        const now = engine.reachedAreaAt(0);
-        const h60 = engine.reachedAreaAt(60);
-        return { v: now != null ? (now / 4046.86).toFixed(1) + ' ac' : 'not sized', sub: h60 != null ? (h60 / 4046.86).toFixed(0) + ' ac +60 min' : 'no projection', st: 'working', prov: 'mod' };
-      }
-      case 'structures': {
-        const risk = structureRisk(ps);
-        const now = ps.t;
-        const reached = risk ? risk.filter((x) => x.t <= now).length : 0;
-        const in60 = risk ? risk.filter((x) => x.t > now && x.t <= now + 60).length : 0;
-        return { v: in60 + ' in +60 min', sub: reached + ' reached', st: in60 > 0 ? 'working' : 'done', prov: 'mod' };
-      }
-      case 'events':
-        return { v: talon.markers(ps.t, Math.max(ui.liveT, ps.t)).length + ' marks', sub: 'timeline', st: 'done', prov: null };
-      case 'feed': {
-        const drones = ps.units.filter((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
-        // same selection renderFeed uses, so the glance never contradicts the pip
-        const want = drones.find((d) => d.id === ui.feedDrone)?.id ?? drones.find((d) => d.id === ts.feedSuggestion?.drone)?.id ?? drones[0]?.id ?? '–';
-        return { v: want, sub: drones.length ? (ui.feedSensor === 'ir' ? 'IR' : 'EO') + ' · live' : 'no drone up', st: drones.length ? 'working' : 'done', prov: 'mea' };
-      }
-      default:
-        return { v: WIDGETS[w] ? WIDGETS[w].title : w, sub: '', st: 'done', prov: null };
     }
   }
 
-  function segHtml(c2: { cat: DeckCat; members: { w: string; by: string; reason: string }[]; attn: boolean }, g: { v: string; sub: string; st: string; prov: string | null }, pulse = false, viz = ''): string {
-    const promoted = c2.members.find((m) => m.by === 'talon');
-    const title = promoted ? 'TALON put this here: ' + esc(promoted.reason) : esc(CAT_META[c2.cat].label) + ' - ' + c2.members.map((m) => WIDGETS[m.w] ? WIDGETS[m.w].title : m.w).join(', ');
-    return '<button class="seg' + (c2.attn && pulse ? ' attn' : '') + (ui.deckPanel === c2.cat ? ' open' : '') + '" data-act="deck" data-cat="' + c2.cat + '" aria-expanded="' + (ui.deckPanel === c2.cat) + '" title="' + title + '">'
-      + '<span class="ic" aria-hidden="true">' + CAT_META[c2.cat].glyph + '</span>'
-      + '<span class="t"><small>' + esc(CAT_META[c2.cat].label) + (g.prov ? ' <span class="prov ' + g.prov + '">' + g.prov + '</span>' : '') + '</small><b>' + esc(g.v) + (g.sub ? ' <em>\u00b7 ' + esc(g.sub) + '</em>' : '') + '</b></span>'
+  function segHtml(cat: DeckCat, g: { v: string; sub: string; st: string; prov: string | null }, pulse = false, viz = '', reason = ''): string {
+    const title = reason ? `TALON promoted: ${esc(reason)}` : `${esc(CAT_META[cat].label)} — ${BAY_PANES[cat].map((w) => WIDGETS[w]?.title ?? w).join(' + ')}`;
+    return '<button class="seg' + (pulse ? ' attn' : '') + (ui.deckPanel === cat ? ' open' : '') + '" data-act="deck" data-cat="' + cat + '" aria-expanded="' + (ui.deckPanel === cat) + '" title="' + title + '">'
+      + '<span class="ic" aria-hidden="true">' + CAT_META[cat].glyph + '</span>'
+      + '<span class="t"><small>' + esc(CAT_META[cat].label) + (g.prov ? ' <span class="prov ' + g.prov + '">' + g.prov + '</span>' : '') + '</small><b>' + esc(g.v) + (g.sub ? ' <em>\u00b7 ' + esc(g.sub) + '</em>' : '') + '</b></span>'
+      + '<span class="grow"></span>'
       + viz
-      + '<span class="st st-' + g.st + '" aria-hidden="true"></span><span class="caret" aria-hidden="true">' + (ui.deckPanel === c2.cat ? '\u25be' : '\u25b4') + '</span>'
+      + '<span class="st st-' + g.st + '" aria-hidden="true"></span><span class="caret" aria-hidden="true">' + (ui.deckPanel === cat ? '\u25be' : '\u25b4') + '</span>'
       + '</button>';
   }
 
   function renderDeck(ps: PlayerState, ts: TalonState) {
     const c = composition(ps, ts);
-    const layout = [...c.op.map((w) => ({ w, by: 'op', reason: '' })), ...c.talonSlots.map((s) => ({ w: s.w, by: 'talon', reason: s.reason }))];
     const slots = $('#slots');
-    // fold the composed widgets into mission categories; a TALON promotion anywhere in
-    // a category marks the whole segment at-need
-    const cats: { cat: DeckCat; members: { w: string; by: string; reason: string }[]; attn: boolean }[] = [];
-    for (const l of layout) {
-      const cat = CAT_OF[l.w];
-      if (!cat) continue;
-      let slot = cats.find((x) => x.cat === cat);
-      if (!slot) { slot = { cat, members: [], attn: false }; cats.push(slot); }
-      slot.members.push(l);
-      if (l.by === 'talon') slot.attn = true;
+    const promotedByCat = new Map<DeckCat, string>();
+    for (const s of c.talonSlots) {
+      if (s.w === 'feed') promotedByCat.set('recon', s.reason);
+      else if (s.w === 'weather' || s.w === 'growth') promotedByCat.set('firewx', s.reason);
+      else if (s.w === 'evac' || s.w === 'structures') promotedByCat.set('situation', s.reason);
+      else if (s.w === 'fleet') promotedByCat.set('resources', s.reason);
+      else if (s.w === 'events') promotedByCat.set('comms', s.reason);
     }
-    cats.sort((a, b2) => CAT_ORDER.indexOf(a.cat) - CAT_ORDER.indexOf(b2.cat));
-    // the record never leaves the deck: without an events slot the operator has no
-    // deck-level timeline during the very incident it documents (walker finding)
-    if (!cats.some((c2) => c2.cat === 'comms')) cats.push({ cat: 'comms', members: [{ w: 'events', by: 'op', reason: '' }], attn: false });
-    // ties break by meaning, not member order: in Situation, lives-at-risk outranks
-    // the feed id (walker finding - "10 in +60" was buried under the feed glance)
-    const MEANING: Record<DeckCat, string[]> = {
-      situation: ['structures', 'growth', 'weather', 'feed'],
-      resources: ['fleet'], egress: ['evac'], comms: ['events'],
-    };
-    const rank = { needs: 0, working: 1, done: 2 } as const;
-    const glances = cats.map((c2) => {
-      const order = MEANING[c2.cat];
-      const ms = [...c2.members].sort((x, y) => order.indexOf(x.w) - order.indexOf(y.w));
-      const gs = ms.map((m) => deckGlance(m.w, ps, ts));
-      gs.sort((x, y) => rank[x.st] - rank[y.st]);
-      return gs[0];
-    });
     const cutLive = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
-    const attn = cats.map((c2, i2) => (c2.attn && glances[i2].st === 'needs') || (c2.cat === 'egress' && cutLive));
-    const key = cats.map((c2) => c2.cat + ':' + c2.members.map((m) => m.w + m.by).join('+')).join('|') + '#' + String(ui.deckPanel) + '#' + glances.map((g) => g.v + g.sub + g.st).join('|');
+    const glances = CAT_ORDER.map((cat) => bayGlance(cat, ps, ts));
+    const pulses = CAT_ORDER.map((cat, i) => (promotedByCat.has(cat) && glances[i].st === 'needs') || (cat === 'situation' && (cutLive || !!ps.gate?.open)) || (cat === 'resources' && glances[i].st === 'needs'));
+    const key = CAT_ORDER.map((cat, i) => `${cat}:${glances[i].v}:${glances[i].sub}:${glances[i].st}:${pulses[i] ? 1 : 0}`).join('|') + '#' + String(ui.deckPanel);
     if (changed('deck', key)) {
-      slots.innerHTML = cats.map((c2, i) => segHtml(c2, glances[i], attn[i], segViz(c2.cat, ps))).join('')
-        + '<button class="seg seg-auth" data-act="pop" data-pop="authority" aria-haspopup="dialog" title="What TALON may do alone - standing orders, budget"><span class="ic" aria-hidden="true">' + SHIELD_GLYPH + '</span><span class="t"><small>Authority</small><b>' + ts.budget.used + '/' + ts.budget.max + ' <em>\u00b7 ' + ts.log.filter((e) => e.authority === 'standing').length + ' standing</em></b></span></button>';
+      slots.innerHTML = CAT_ORDER.map((cat, i) => segHtml(cat, glances[i], pulses[i], segViz(cat, ps), promotedByCat.get(cat) ?? '')).join('');
     }
-    // L2 - the open category panel stacks the SAME widget bodies the dock used.
+    // L2: 320px non-scrolling 2-up Bento Stage with shared hairlines
     const panel = $('#deckPanel') as HTMLElement;
-    const open = cats.find((c2) => c2.cat === ui.deckPanel);
-    if (!open) {
+    const openCat = CAT_ORDER.find((cat) => cat === ui.deckPanel) ?? null;
+    if (!openCat) {
       if (!panel.hidden) {
         panel.hidden = true; panel.innerHTML = ''; panel.dataset.w = '';
         for (const k of [...keys.keys()]) if (k.startsWith('w:panel:')) keys.delete(k);
       }
     } else {
-      const membersKey = open.members.map((m) => m.w + m.by).join('+');
-      if (panel.hidden || panel.dataset.w !== open.cat + '|' + membersKey) {
+      const panes = BAY_PANES[openCat];
+      const membersKey = panes.join('+');
+      if (panel.hidden || panel.dataset.w !== openCat + '|' + membersKey) {
         panel.hidden = false;
-        panel.dataset.w = open.cat + '|' + membersKey;
-        panel.innerHTML = open.members.map((m) => '<article class="widget glass" data-slot="panel:' + m.w + '" data-w="' + m.w + '"><header></header><div class="wbody" tabindex="0"></div></article>').join('');
-        for (const m of open.members) keys.delete('w:panel:' + m.w);
+        panel.dataset.w = openCat + '|' + membersKey;
+        panel.innerHTML = panes.map((w) => '<article class="widget' + (w === 'feed' ? ' feed' : '') + '" data-slot="panel:' + w + '" data-w="' + w + '"><header></header><div class="wbody" tabindex="0"></div></article>').join('');
+        for (const w of panes) keys.delete('w:panel:' + w);
       }
       widgetChrome = 'panel';
       const arts = [...panel.querySelectorAll('.widget')];
-      open.members.forEach((m, i2) => renderWidget(arts[i2] as HTMLElement, m, ps, ts));
+      panes.forEach((w, idx) => renderWidget(arts[idx] as HTMLElement, { w, by: promotedByCat.has(openCat) && idx === 0 ? 'talon' : 'op', reason: promotedByCat.get(openCat) ?? '' }, ps, ts, idx === panes.length - 1));
       widgetChrome = 'dock';
-      // the panel rises from its own segment: anchor to it, clamped to the viewport
-      const segEl = slots.querySelector('.seg[data-cat="' + open.cat + '"]') as HTMLElement | null;
+      const segEl = slots.querySelector('.seg[data-cat="' + openCat + '"]') as HTMLElement | null;
       if (segEl) {
         const r = segEl.getBoundingClientRect();
-        panel.style.left = Math.max(12, Math.min(innerWidth - 372, r.left)) + 'px';
+        const pw = panel.offsetWidth || Math.min(720, innerWidth - 24);
+        panel.style.left = Math.max(12, Math.min(innerWidth - pw - 12, r.left)) + 'px';
       }
     }
-    // The feed wing: the pip stays hosted even when the feed panel is closed.
+    // The feed wing: bottom-left docked PiP when a drone is airborne and 01 · Recon Bento is closed
     const wing = $('#feedWing') as HTMLElement;
     const droneUp = ps.units.some((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
-    const panelHostsFeed = !!open && open.members.some((m) => m.w === 'feed');
+    const panelHostsFeed = openCat === 'recon';
     if (droneUp && !panelHostsFeed) {
       const wingBody = wing.querySelector('.wbody');
       const hostMisplaced = feedHost.parentElement !== wingBody;
       if (wing.hidden || wing.dataset.on !== '1' || hostMisplaced) {
         wing.hidden = false; wing.dataset.on = '1';
-        wing.innerHTML = '<article class="widget glass" data-slot="wing:feed"><header></header><div class="wbody" tabindex="0"></div></article>';
-        // force renderFeed's gate so the live video returns after a panel took the host
+        wing.innerHTML = '<article class="widget glass feed" data-slot="wing:feed"><header></header><div class="wbody" tabindex="0"></div></article>';
         keys.delete('w:wing:feed');
       }
       widgetChrome = 'wing';
-      renderWidget(wing.querySelector('.widget') as HTMLElement, { w: 'feed', by: 'op', reason: '' }, ps, ts);
+      renderWidget(wing.querySelector('.widget') as HTMLElement, { w: 'feed', by: 'op', reason: '' }, ps, ts, false);
       widgetChrome = 'dock';
     } else if (!wing.hidden) {
       wing.hidden = true; wing.dataset.on = ''; wing.innerHTML = '';
@@ -1694,45 +1682,56 @@ export async function mountConsole(app: HTMLElement) {
   }
 
   let widgetChrome: 'dock' | 'panel' | 'wing' = 'panel';
-  function widgetHeader(w: string, by: string, reason: string, extra = '') {
+  function widgetHeader(w: string, by: string, reason: string, extra = '', showClose = false) {
     const title = WIDGETS[w]?.title ?? w;
-    const collapse = widgetChrome === 'panel' ? `<button class="btn icon sm ghost" data-act="deckclose" data-w="${w}" aria-label="Close the ${title} panel" title="Close">${ic('close', 'sm')}</button>` : ''; // an X, not a second chevron — the title button owns the menu chevron (distill 2026-11-11)
-    return by === 'talon'
-      ? `<h3 title="TALON put this here${reason ? `: ${esc(reason)}` : ''}">${title}</h3><span class="grow" title="TALON put this here${reason ? `: ${esc(reason)}` : ''}">${reason ? `TALON · ${esc(reason)}` : ''}</span>${extra}${collapse}`
-      : `<button class="btn ghost sm" data-act="pop" data-pop="slot:${w}" style="padding:0 4px;margin-left:-4px" aria-haspopup="menu"><h3>${title}</h3>${ic('down', 'xs')}</button><span class="grow"></span>${extra}${collapse}`;
+    const collapse = widgetChrome === 'panel' && showClose ? `<button class="btn icon sm ghost" data-act="deckclose" data-w="${w}" aria-label="Close panel" title="Close">${ic('close', 'sm')}</button>` : '';
+    return `<h3 title="${by === 'talon' && reason ? `TALON promoted: ${esc(reason)}` : esc(title)}">${esc(title)}</h3><span class="grow"></span>${extra}${collapse}`;
   }
-  function renderWidget(el: HTMLElement, l: { w: string; by: string; reason: string }, ps: PlayerState, ts: TalonState) {
+  function renderWidget(el: HTMLElement, l: { w: string; by: string; reason: string }, ps: PlayerState, ts: TalonState, showClose = false) {
     const body = el.querySelector<HTMLElement>('.wbody')!;
     const head = el.querySelector<HTMLElement>('header')!;
     const key = `w:${el.dataset.slot}`;
-    if (l.w === 'feed') return renderFeed(el, head, body, l, ps, ts);
+    if (l.w === 'feed') return renderFeed(el, head, body, l, ps, ts, showClose);
     let html = '';
     let extra = '';
     let k: unknown;
-    if (l.w === 'weather') {
+    if (l.w === 'recon') {
+      const drones = ps.units.filter((u) => u.kind === 'drone');
+      const dets = ps.layers.filter((x) => x.group === 'detections' || x.group === 'assets');
+      k = [drones.map((d) => [d.id, d.status, d.altitudeFt, d.info.battery]), dets.map((x) => x.id)];
+      html = `<div class="wx two">
+        ${drones.slice(0, 2).map((d) => `<div class="cell"><small>${esc(d.id)} · UAS<span class="prov measured"${provTitle('measured')}>mea</span></small><b>${(d.altitudeFt ?? 0) > 0 ? `${fmtN(d.altitudeFt!)} ft · ${d.info.battery ?? 100}%` : 'Docked · ready'}</b></div>`).join('')}
+        <div class="cell"><small>S-7 Mast<span class="prov measured"${provTitle('measured')}>mea</span></small><b>LWIR 360° · Live</b></div>
+        <div class="cell"><small>Mesh / Link<span class="prov measured"${provTitle('measured')}>mea</span></small><b>${(ps.telemetry.status?.value ?? '').includes('drone-only') ? 'Drone LOS only' : 'GOES-18 + LOS'}</b></div>
+      </div>
+      <div style="margin-top:8px;display:grid;gap:4px">
+        ${dets.slice(0, 3).map((x) => `<div class="srow"><i class="dot ${x.group === 'detections' ? 'warn' : 'ok'}"></i><span style="color:var(--text-1)">${esc(x.name ?? x.id)}</span><span style="margin-left:auto" class="mono">${fmtT(x.since)}</span></div>`).join('')}
+      </div>`;
+      extra = `<span class="prov measured"${provTitle('measured')}>mea</span>`;
+    } else if (l.w === 'weather') {
       const T = ps.telemetry;
       k = [T, l.reason];
       const cell = (label: string, v: { value: string; basis?: string } | undefined, cls = '') => (v ? `<div class="cell ${cls}"><small>${label}${v.basis ? `<span class="prov ${v.basis}"${provTitle(v.basis)}>${v.basis.slice(0, 3)}</span>` : ''}</small><b>${esc(v.value)}</b></div>` : '');
       const w = T.wind;
-      // Gust number for the rose's flag arc, parsed from the same reading the cell prints.
       const gust = w ? Number((/G\s*(\d+)/i.exec(w.value) ?? [])[1] ?? 0) : 0;
       const num = (v: string | undefined) => { const m = v?.match(/(\d+(?:\.\d+)?)/); return m ? Number(m[1]) : null; };
-      for (const [key, val] of [['wind', w ? num(w.value) : null], ['rh', T.rh ? num(T.rh.value) : null]] as const) {
+      for (const [key2, val] of [['wind', w ? num(w.value) : null], ['rh', T.rh ? num(T.rh.value) : null]] as const) {
         if (val === null) continue;
-        const arr = wxHist.get(key) ?? [];
+        const arr = wxHist.get(key2) ?? [];
         if (!arr.length || arr[arr.length - 1][0] < ps.t - 0.4) arr.push([ps.t, val]);
-        wxHist.set(key, arr.filter((q) => q[0] <= ps.t + 1e-6));
+        wxHist.set(key2, arr.filter((q) => q[0] <= ps.t + 1e-6));
       }
-      const trend = (key: string, label: string, unit: string) => {
-        const pts = (wxHist.get(key) ?? []).filter((q) => q[0] <= ps.t + 1e-6);
+      const trend = (key2: string, label: string, unit: string) => {
+        const pts = (wxHist.get(key2) ?? []).filter((q) => q[0] <= ps.t + 1e-6);
         return pts.length >= 2 ? `<span class="wxt">${label} ${spark(pts)}<b class="num">${pts[pts.length - 1][1]}${unit}</b></span>` : '';
       };
-      html = `<div class="wx two">${w ? `<div class="cell wide">${windRose(w.dir ?? 0, gust)}<div style="min-width:0"><small style="font-size:var(--fs-micro);color:var(--text-3);display:flex;gap:6px">Wind<span class="prov measured"${provTitle('measured')}>mea</span></small><b style="font:var(--fw-semibold) var(--fs-title)/1.15 var(--font-mono)">${esc(w.value)}</b></div></div>` : ''}${cell('RH', T.rh)}${cell('Temp', T.temp)}${cell('Fuel', T.fuel, 'wide')}${cell('Spread', T.spread) || cell('Danger', T.status)}</div>
+      html = `<div class="wx two">${w ? `<div class="cell wide">${windRose(w.dir ?? 0, gust)}<div style="min-width:0"><small style="font-size:var(--fs-micro);color:var(--text-3);display:flex;gap:6px">Wind<span class="prov measured"${provTitle('measured')}>mea</span></small><b style="font:var(--fw-semibold) var(--fs-title)/1.15 var(--font-mono)">${esc(w.value)}</b></div></div>` : ''}${cell('RH', T.rh)}${cell('Temp', T.temp)}${cell('Fuel', T.fuel)}${cell('Spread', T.spread) || cell('Danger', T.status)}</div>
         ${trend('wind', 'Wind', '') || trend('rh', 'RH', '%') ? `<div class="wxtrend" title="Observed this session (MEA) — the trail follows the clock/scrub">${trend('wind', 'Wind', '')}${trend('rh', 'RH', '%')}</div>` : ''}
-        ${T.status ? `<div class="srow" style="margin-top:6px"><i class="dot ${T.status.level === 'bad' ? 'bad' : T.status.level === 'warn' ? 'warn' : 'ok'}"></i>${esc(T.status.value)} <span style="color:var(--text-4)">· ${esc(T.status.source ?? '')}</span></div>` : ''}`;
+        ${T.status ? `<div class="srow" style="margin-top:4px"><i class="dot ${T.status.level === 'bad' ? 'bad' : T.status.level === 'warn' ? 'warn' : 'ok'}"></i>${esc(T.status.value)}</div>` : ''}`;
     } else if (l.w === 'fleet') {
-      k = [ps.units, Math.floor(ps.t * 2)];
-      // session-observed battery trail (scrub-aware: samples at or before now)
+      const drones = ps.units.filter((u) => u.kind === 'drone');
+      const list = drones.length ? drones : ps.units;
+      k = [list, Math.floor(ps.t * 2)];
       for (const u of ps.units) {
         const b = typeof u.info.battery === 'number' ? u.info.battery : null;
         if (b === null) continue;
@@ -1740,14 +1739,19 @@ export async function mountConsole(app: HTMLElement) {
         if (!arr.length || arr[arr.length - 1][0] < ps.t - 0.4) arr.push([ps.t, b]);
         batHist.set(u.id, arr.filter((p) => p[0] <= ps.t + 1e-6));
       }
-      html = ps.units.map((u) => unitRow(u, ps.t)).join('');
-      extra = `<span class="chip">${ps.units.length}</span>`;
+      html = list.map((u) => unitRow(u, ps.t)).join('');
+      extra = `<span class="prov measured"${provTitle('measured')}>mea</span><span class="chip">${list.length}</span>`;
+    } else if (l.w === 'units') {
+      const ground = ps.units.filter((u) => u.kind !== 'drone');
+      const list = ground.length ? ground : ps.units;
+      k = [list, Math.floor(ps.t * 2)];
+      html = list.map((u) => unitRow(u, ps.t)).join('');
+      extra = `<span class="prov measured"${provTitle('measured')}>mea</span><span class="chip">${list.length}</span>`;
     } else if (l.w === 'evac') {
       const b = player.boardAt<EvacBoard>('evac');
       k = [b, ps.committed];
       const sw: Record<string, string> = { z1: 'var(--map-red)', z2: 'var(--map-amber)', z3: 'var(--map-ok)' };
-      // the map keeps the earlier projection visible (cut-prev); the board echoes it
-      const cp = sit.layers.find((l) => l.id === 'cut-prev');
+      const cp = sit.layers.find((l2) => l2.id === 'cut-prev');
       const cpSpec = cp?.spec as { type?: string; title?: string } | undefined;
       const wasCut = cpSpec?.type === 'marker' ? /T\+\d{1,2}:\d{2}/.exec(cpSpec.title ?? '')?.[0] : undefined;
       const revKnown = !!wasCut && !!growth && growth.switchAt !== null && (ps.t >= growth.switchAt || ps.hindsight);
@@ -1758,14 +1762,16 @@ export async function mountConsole(app: HTMLElement) {
             return `<div class="srow"><i class="dot ${r.level ?? 'muted'}"></i><span style="color:var(--text-1)">${esc(r.name)}</span><span style="margin-left:auto">${esc(r.status)}${was}</span></div>`;
           }).join('')}
           ${b.choke ? `<div class="srow"><i class="dot ${b.choke.level}"></i>${esc(b.choke.text)}</div>` : ''}${b.alerts ? `<div class="srow"><i class="dot ${b.alerts.level}"></i>${esc(b.alerts.text)}</div>` : ''}`
-        : '<div class="empty">No evacuation plan exists.</div>';
+        : `<div class="wx two"><div class="cell wide"><small>Primary Corridor<span class="prov authored"${provTitle('authored')}>aut</span></small><b>Encinal Cyn Rd → PCH · Open</b></div><div class="cell"><small>North Alternate</small><b>Mulholland Hwy</b></div><div class="cell"><small>Order Posture</small><b>Clear · No active gate</b></div></div>`;
       const z1 = b?.zones?.find((z) => typeof z.cleared === 'number');
       extra = `${b ? `<span class="prov authored"${provTitle('authored')}>aut</span>` : ''}${z1 ? `<span class="chip num" title="Zone 1 cleared">${z1.cleared}%</span>` : ''}`;
     } else if (l.w === 'growth') {
       k = [Math.round(ps.t * 2), ps.hindsight, ps.layers.some((x) => x.id === 'fire-rev')];
-      html = growth ? `${growthChart(growth, ps)}<div class="clegend" style="margin-top:6px"><span><i style="background:var(--map-fire)"></i>Burned</span><span><i style="border-top:2px solid var(--map-fire)"></i>+15 min</span><span><i style="border-top:2px dashed var(--map-fire)"></i>+30 min</span><span><i style="border-top:2px dotted var(--map-red)"></i>+60 min</span></div>` : '';
+      html = growth
+        ? `${growthChart(growth, ps)}<div class="clegend" style="margin-top:4px"><span><i style="background:var(--map-fire)"></i>Burned</span><span><i style="border-top:2px solid var(--map-fire)"></i>+15m</span><span><i style="border-top:2px dashed var(--map-fire)"></i>+30m</span><span><i style="border-top:2px dotted var(--map-red)"></i>+60m</span></div>`
+        : `<div class="wx two"><div class="cell"><small>Burned Area<span class="prov modeled"${provTitle('modeled')}>mod</span></small><b>0.0 ac</b></div><div class="cell"><small>+60m Isochrone</small><b>No active front</b></div><div class="cell wide"><small>Terrain Fuel Model</small><b>Chaparral · USGS 3DEP DEM ready</b></div></div>`;
       const st = engine.getFieldStats();
-      extra = `<span class="prov modeled"${provTitle('modeled')}>mod</span>${st ? `<span class="chip num" title="Burned so far · modeled">${fmtN(st.reachedArea / 4046.86)} ac</span><span class="chip num" title="Homes inside the 60-minute projection · modeled">${fmtN(st.threatened)} ${st.threatened === 1 ? 'home' : 'homes'}</span>` : ''}`;
+      extra = `<span class="prov modeled"${provTitle('modeled')}>mod</span>${st ? `<span class="chip num" title="Burned so far · modeled">${fmtN(st.reachedArea / 4046.86)} ac</span>` : ''}`;
     } else if (l.w === 'structures') {
       const risk = structureRisk(ps);
       const now = ps.t;
@@ -1773,24 +1779,35 @@ export async function mountConsole(app: HTMLElement) {
       const in60 = risk?.filter((x) => x.t > now && x.t <= now + 60).length ?? 0;
       k = [risk?.map((x) => x.i + ':' + Math.round(x.t * 4)), structOpen, Math.round(ps.t * 2)];
       const rows = risk ?? [];
-      const shown = structOpen ? rows : rows.filter((x) => x.t > now).slice(0, 8);
+      const shown = structOpen ? rows : rows.filter((x) => x.t > now).slice(0, 6);
       const remain = structOpen ? 0 : rows.filter((x) => x.t > now).length - shown.length;
+      const dotSlice = rows.slice(0, 56);
       html = rows.length
-        ? `<div class="dots" title="One dot per structure in the projection · red reached · amber inside +60 min">${rows.map((x) => `<i${x.t <= now ? ' class="bad"' : x.t <= now + 60 ? ' class="warn"' : ''}></i>`).join('')}</div>
+        ? `<div class="dots" title="Structure exposure timeline · red reached · amber inside +60 min">${dotSlice.map((x) => `<i${x.t <= now ? ' class="bad"' : x.t <= now + 60 ? ' class="warn"' : ''}></i>`).join('')}</div>
            ${reached ? `<div class="srow"><i class="dot bad"></i><span style="color:var(--text-1)">${reached} reached</span></div>` : ''}
            ${shown.length ? shown.map((x) => x.t <= now
              ? `<div class="srow"><i class="dot bad"></i><span>H-${x.i} · reached ${fmtT(x.t)}</span></div>`
              : `<div class="srow"><i class="dot warn"></i><span>H-${x.i}</span><span style="margin-left:auto" class="num">${fmtDur(x.t - now)}</span></div>`).join('') : '<div class="empty">No structure inside the projection.</div>'}
-           ${remain > 0 ? `<button class="srow" data-act="structoggle" style="width:100%;background:transparent;border:0;color:var(--talon-ink)">+ ${remain} more in the projection</button>` : structOpen && rows.length > 8 ? `<button class="srow" data-act="structoggle" style="width:100%;background:transparent;border:0;color:var(--talon-ink)">Collapse</button>` : ''}`
-        : '<div class="empty">Fire not sized yet.</div>';
+           ${remain > 0 ? `<button class="srow" data-act="structoggle" style="width:100%;background:transparent;border:0;color:var(--talon-ink)">+ ${remain} more in the projection</button>` : structOpen && rows.length > 6 ? `<button class="srow" data-act="structoggle" style="width:100%;background:transparent;border:0;color:var(--talon-ink)">Collapse</button>` : ''}`
+        : '<div class="empty">No structures threatened.</div>';
       extra = `<span class="prov modeled"${provTitle('modeled')}>mod</span><span class="chip num" title="Structures inside the +60-minute projection">${in60} in +60</span>`;
+    } else if (l.w === 'bridge') {
+      const rows = bridgeRows();
+      k = [rows.map((r) => r.id), [...ui.takSync].sort()];
+      html = rows.length
+        ? `<div class="bridge bento-bridge">${rows.map((b) => `<div class="brow compact" data-drone="${esc(b.drone ?? '')}" data-layers="${esc(b.layers ?? '')}">
+            <div class="bhead"><b>${esc(b.name)}</b><span class="chip" style="height:18px;flex:none">${esc(b.net)}</span></div>
+            <div class="bacts"><span class="brole" style="margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.tag)}</span><button class="btn ghost sm" data-act="hail" data-id="${esc(b.id)}" title="Hail ${esc(b.name)}">${ic('mic', 'xs')}Hail</button><button class="btn ghost sm" data-act="takpush" data-id="${esc(b.id)}" title="Push plan to ATAK">${ic('pin', 'xs')}${ui.takSync.has(b.id) ? 'Synced' : 'TAK'}</button></div>
+          </div>`).join('')}</div>`
+        : `<div class="wx two">${ps.units.slice(0, 4).map((u) => `<div class="cell"><small>${esc(u.id)} · TAC NET</small><b>${esc(u.status ?? 'standby')}</b></div>`).join('')}</div>`;
+      extra = `<span class="prov authored"${provTitle('authored')}>aut</span>`;
     } else if (l.w === 'events') {
       const mk = talon.markers(ps.t, ui.review ? sit.clock.end : Math.max(ui.liveT, ps.t)).filter((m) => m.kind !== 'answer');
       k = [mk.map((m) => [m.t, m.label, m.future])];
       html = mk.length ? mk.map((m) => `<button class="erow ${m.future ? 'future' : ''}" data-act="jump" data-t="${m.t}"><time>${fmtT(m.t)}</time><i class="dot ${m.kind === 'interrupt' ? 'critical' : m.kind === 'ask' ? 'needs' : m.kind === 'dissent' ? 'needs' : 'done'}"></i><span>${esc(m.label)}</span></button>`).join('') : '<div class="empty">No events yet.</div>';
     }
-    if (changed(key, [l, k])) {
-      head.innerHTML = widgetHeader(l.w, l.by, l.reason, extra);
+    if (changed(key, [l, k, showClose])) {
+      head.innerHTML = widgetHeader(l.w, l.by, l.reason, extra, showClose);
       body.innerHTML = html;
     }
   }
@@ -1800,17 +1817,17 @@ export async function mountConsole(app: HTMLElement) {
     const bat = typeof u.info.battery === 'number'
       // B1 red discipline: <25% is a handover floor (amber), not life safety — red stays
       // reserved for auto-land / link-lost failure states, which this board has none of.
-      ? `${spark(hist)}<span class="batt ${u.info.battery < 25 ? 'warn' : u.info.battery < 55 ? 'warn' : ''}" title="Battery ${u.info.battery}%${u.info.battery < 25 ? ' · below the 25% handover floor' : ''} · trail observed this session (MEA)">${u.info.battery}%</span>`
+      ? `${spark(hist)}<span class="batt ${u.info.battery < 25 ? 'low' : u.info.battery < 55 ? 'warn' : ''}" title="Battery ${u.info.battery}%${u.info.battery < 25 ? ' · below the 25% handover floor' : ''} · trail observed this session (MEA)">${u.info.battery}%</span>`
       : '';
     const eta = u.arrives && u.kind !== 'drone' ? `ETA ${fmtDur(u.arrives - t)}` : '';
     return `<button class="urow" data-act="unit" data-unit="${u.id}" data-batt="${typeof u.info.battery === 'number' ? u.info.battery : ''}" data-hl="${u.id}">${ic(u.kind === 'drone' ? 'drone' : u.kind === 'dozer' ? 'dozer' : u.kind === 'law' ? 'law' : u.kind === 'crew' ? 'crew' : 'engine', 'xs')}<b>${esc(u.id)}</b><span><i class="dot ${st}" style="display:inline-block;width:6px;height:6px;margin-right:6px;vertical-align:1px"></i>${esc(u.detail ?? u.status ?? '')}</span>${typeof u.info.battery === 'number' ? unitPips(u.info.battery) : ''}<span class="eta">${bat} ${eta}</span></button>`;
   }
-  function renderFeed(el: HTMLElement, head: HTMLElement, body: HTMLElement, l: { w: string; by: string; reason: string }, ps: PlayerState, ts: TalonState) {
+  function renderFeed(el: HTMLElement, head: HTMLElement, body: HTMLElement, l: { w: string; by: string; reason: string }, ps: PlayerState, ts: TalonState, showClose = false) {
     const drones = ps.units.filter((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
     const want = drones.find((d) => d.id === ui.feedDrone)?.id ?? drones.find((d) => d.id === ts.feedSuggestion?.drone)?.id ?? drones[0]?.id ?? null;
     const sensor = ui.feedSensor ?? (ts.feedSuggestion?.drone === want ? ts.feedSuggestion?.sensor : null) ?? 'eo';
-    if (changed(`w:${el.dataset.slot}`, [l, drones.map((d) => d.id), want, sensor])) {
-      head.innerHTML = widgetHeader('feed', l.by, l.by === 'talon' ? '' : '', `${drones.length > 1 ? `<div class="toolseg" role="group" aria-label="Drone">${drones.map((d) => `<button data-act="feeddrone" data-unit="${d.id}" aria-pressed="${d.id === want}">${esc(d.id.replace('FT-', ''))}</button>`).join('')}</div>` : `<span class="chip">${esc(want ?? '–')}</span>`}<div class="toolseg" role="group" aria-label="Sensor"><button data-act="sensor" data-s="eo" aria-pressed="${sensor === 'eo'}">EO</button><button data-act="sensor" data-s="ir" aria-pressed="${sensor === 'ir'}">IR</button></div>`);
+    if (changed(`w:${el.dataset.slot}`, [l, drones.map((d) => d.id), want, sensor, showClose])) {
+      head.innerHTML = widgetHeader('feed', l.by, l.by === 'talon' ? '' : '', `${drones.length > 1 ? `<div class="toolseg" role="group" aria-label="Drone">${drones.map((d) => `<button data-act="feeddrone" data-unit="${d.id}" aria-pressed="${d.id === want}">${esc(d.id.replace('FT-', ''))}</button>`).join('')}</div>` : `<span class="chip">${esc(want ?? '–')}</span>`}<div class="toolseg" role="group" aria-label="Sensor"><button data-act="sensor" data-s="eo" aria-pressed="${sensor === 'eo'}">EO</button><button data-act="sensor" data-s="ir" aria-pressed="${sensor === 'ir'}">IR</button></div>`, showClose);
       if (feedHost.parentElement !== body) {
         body.innerHTML = '';
         body.appendChild(feedHost);
@@ -2324,7 +2341,7 @@ export async function mountConsole(app: HTMLElement) {
   // ------------------------------------------------------------------ input wiring
   // P2 bridge brushing: a leader row lights up their paired drone + net target on the map.
   app.addEventListener('mouseover', (e) => {
-    if (ui.pop !== 'authority') return;
+    if (ui.pop !== 'authority' && ui.deckPanel !== 'comms') return;
     const row = (e.target as HTMLElement).closest<HTMLElement>('.brow');
     const drone = row?.dataset.drone || '';
     const layers = row?.dataset.layers ? row.dataset.layers.split(',').filter(Boolean) : [];
@@ -2535,7 +2552,8 @@ export async function mountConsole(app: HTMLElement) {
         if (!b) return;
         ui.takSync.add(d.id!);
         toast(`✓ Route and hazard pins synced to ${b.name}'s ATAK tablet${b.unit ? ` (${b.unit})` : ''}.`);
-        openPop('authority', document.querySelector('[data-pop="authority"]') as HTMLElement);
+        if (ui.pop === 'authority') openPop('authority', document.querySelector('[data-pop="authority"]') as HTMLElement);
+        else { keys.delete('w:panel:bridge'); schedule(); }
         return;
       }
       case 'route': {
