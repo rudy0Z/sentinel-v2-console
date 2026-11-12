@@ -1,0 +1,990 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel v3 · Proposed Spatial Layout &amp; TALON Voice-First Architecture</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+    color: var(--color-text-primary, #e6e8ec);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Host Controls */
+  .ctrl-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ctrl-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .ctrl-lbl {
+    font: 600 10.5px/1 var(--font-mono, ui-monospace, monospace);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--color-text-tertiary, #88909f);
+    margin-right: 2px;
+  }
+  .cbtn {
+    appearance: none;
+    border: 1px solid var(--color-border-primary, rgba(128,128,128,0.28));
+    background: var(--color-background-secondary, rgba(128,128,128,0.08));
+    color: var(--color-text-secondary, #9aa2b1);
+    font: 600 11px/1.2 var(--font-mono, ui-monospace, monospace);
+    padding: 6px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .cbtn:hover {
+    color: var(--color-text-primary, #fff);
+  }
+  .cbtn[aria-pressed="true"] {
+    background: var(--color-text-primary, #eceef2);
+    color: var(--color-background-primary, #0b0d10);
+    border-color: var(--color-text-primary, #eceef2);
+  }
+
+  /* =========================================================================
+     PROPOSED SENTINEL WORKSPACE SHELL
+     Synthesizing HSKN* recessed obsidian + Aerion gunmetal rows + Neurolinc framing
+     ========================================================================= */
+  .console-frame {
+    background: #0B0D10;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 8px;
+    overflow: hidden;
+    color: #E8ECF1;
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* L3: Top Command Bar */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: #111418;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .brand {
+    font: 700 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.14em;
+    color: #E8ECF1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .brand i {
+    width: 8px;
+    height: 8px;
+    border: 1.5px solid #00C8E0;
+    display: inline-block;
+    transform: rotate(45deg);
+  }
+  .vsep { width: 1px; height: 16px; background: rgba(255,255,255,0.1); }
+  .inc-selector {
+    font-size: 12px;
+    font-weight: 600;
+    color: #E8ECF1;
+    margin-right: auto;
+    min-width: 0;
+  }
+  .inc-selector span {
+    font: 500 10.5px/1 ui-monospace, monospace;
+    color: #727D8C;
+    margin-left: 6px;
+  }
+  .t-pod {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: #090B0E;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font: 600 10.5px/1 ui-monospace, monospace;
+    color: #A6B0BD;
+  }
+  .t-pod.amber {
+    color: #F0A432;
+    border-color: rgba(240, 164, 50, 0.38);
+    background: rgba(240, 164, 50, 0.09);
+  }
+  .t-pod .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 1px;
+    background: currentColor;
+  }
+
+  /* Main Split: Left Map + Bottom Crew Deck | Right Dedicated TALON Copilot Bay */
+  .main-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (min-width: 780px) {
+    .main-split {
+      grid-template-columns: minmax(0, 1fr) 366px;
+    }
+  }
+
+  /* LEFT + CENTER: 3D Terrain Viewport + Docked Crew Deck */
+  .map-column {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 450px;
+    position: relative;
+    background:
+      radial-gradient(circle at 56% 42%, rgba(232, 92, 36, 0.20), transparent 36%),
+      radial-gradient(circle at 48% 48%, rgba(0, 200, 224, 0.07), transparent 55%),
+      radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px),
+      #080A0D;
+    background-size: 100% 100%, 100% 100%, 18px 18px, 100% 100%;
+    border-bottom: 1px solid rgba(255,255,255,0.09);
+  }
+  @media (min-width: 780px) {
+    .map-column {
+      border-bottom: 0;
+      border-right: 1px solid rgba(255, 255, 255, 0.10);
+    }
+  }
+
+  /* Map Top Overlay Row: Tools left + Heading center + Pinned UAV PiP top-right of map (never overlapping TALON!) */
+  .map-upper {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px;
+  }
+  .map-tools {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 5px;
+    overflow: hidden;
+    background: #111418;
+  }
+  .map-tools span {
+    width: 30px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    font: 600 10.5px/1 ui-monospace, monospace;
+    color: #9BA6B4;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  .map-tools span:last-child { border-bottom: 0; }
+
+  .map-hdg {
+    padding: 3px 9px;
+    border-radius: 4px;
+    background: rgba(13, 16, 20, 0.9);
+    border: 1px solid rgba(255,255,255,0.1);
+    font: 500 10px/1.2 ui-monospace, monospace;
+    letter-spacing: 0.07em;
+    color: #9BA6B4;
+  }
+
+  /* Clean Deconflicted UAV PiP pinned inside Map Top-Right (zero card bleed!) */
+  .uav-pip {
+    width: 196px;
+    background: #101317;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 6px;
+    overflow: hidden;
+    font: 500 9.5px/1.2 ui-monospace, monospace;
+  }
+  .uav-pip-hd {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 7px;
+    background: #15191F;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    color: #C7D0DC;
+  }
+  .uav-pip-body {
+    height: 68px;
+    padding: 6px 7px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: radial-gradient(circle at 52% 48%, rgba(255, 98, 24, 0.34), #07090C 70%);
+  }
+  .uav-lock {
+    align-self: center;
+    padding: 1px 5px;
+    border: 1px solid rgba(255,255,255,0.65);
+    background: rgba(224, 69, 56, 0.78);
+    color: #fff;
+    font-size: 9px;
+  }
+  .uav-pip-ft {
+    display: flex;
+    justify-content: space-between;
+    color: #9BA6B4;
+  }
+
+  /* Map Center Callouts + Rising L2 Deck Panel */
+  .map-mid {
+    padding: 0 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: auto;
+    margin-bottom: 10px;
+  }
+  .map-markers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .m-tag {
+    padding: 4px 8px;
+    background: rgba(11, 14, 18, 0.94);
+    border: 1px solid rgba(255,255,255,0.16);
+    border-left: 2.5px solid #00C8E0;
+    border-radius: 4px;
+    font: 600 10px/1.25 ui-monospace, monospace;
+    color: #E8ECF1;
+  }
+  .m-tag.warn { border-left-color: #E04538; }
+  .m-tag small { display: block; color: #7C8796; font-weight: 500; }
+
+  /* L2 Rising Bento Panel (HSKN* outer #14171C -> inner #0B0D10 recessed stage) */
+  .l2-panel {
+    background: #14181E;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 7px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .l2-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font: 600 11px/1.2 ui-monospace, monospace;
+    color: #E8ECF1;
+  }
+  .l2-head small {
+    color: #7D8897;
+    font-weight: 500;
+  }
+  .l2-close {
+    appearance: none;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: #0B0D10;
+    color: #9BA6B4;
+    border-radius: 4px;
+    padding: 2px 7px;
+    font: 600 10px/1.2 ui-monospace, monospace;
+    cursor: pointer;
+  }
+  .l2-stage {
+    background: #0A0C0F;
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 5px;
+    padding: 9px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 8px;
+  }
+  .l2-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    background: #101318;
+    border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 4px;
+  }
+  .l2-cell-k {
+    display: flex;
+    justify-content: space-between;
+    font: 600 9.5px/1 ui-monospace, monospace;
+    color: #727D8C;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .l2-cell-v {
+    font: 600 13px/1.2 ui-monospace, monospace;
+    color: #E8ECF1;
+  }
+  .l2-cell-sub {
+    font: 400 10.5px/1.3 system-ui, sans-serif;
+    color: #9BA6B4;
+  }
+
+  /* L1: Bottom 5-Bay Crew Deck */
+  .crew-deck {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px 10px;
+    background: #0E1115;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  @media (min-width: 640px) {
+    .crew-deck {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  .deck-seg {
+    appearance: none;
+    text-align: left;
+    padding: 7px 8px;
+    background: #14181E;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 5px;
+    color: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  .deck-seg:hover {
+    border-color: rgba(255, 255, 255, 0.24);
+    background: #181D24;
+  }
+  .deck-seg[aria-expanded="true"] {
+    background: #1B2129;
+    border-color: #E8ECF1;
+  }
+  .deck-seg.attn {
+    border-left: 2.5px solid #F0A432;
+  }
+  .ds-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font: 600 9.5px/1 ui-monospace, monospace;
+    letter-spacing: 0.05em;
+    color: #7C8796;
+    text-transform: uppercase;
+  }
+  .ds-prov {
+    padding: 1px 3px;
+    border: 1px solid rgba(255,255,255,0.1);
+    background: #0A0C0F;
+    border-radius: 2px;
+    color: #8E99A8;
+    font-size: 9px;
+  }
+  .ds-val {
+    font: 600 11px/1.2 ui-monospace, monospace;
+    color: #E8ECF1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ds-sub {
+    font: 500 9.5px/1.1 ui-monospace, monospace;
+    color: #727D8C;
+  }
+
+  /* =========================================================================
+     RIGHT COLUMN: DEDICATED FULL-HEIGHT TALON COPILOT BAY
+     (1) Governance Header -> (2) Active Gate Stage -> (3) Live Wire -> (4) Voice + Quick Actions
+     ========================================================================= */
+  .talon-bay {
+    background: #111419;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* 1. TALON Header & Budget */
+  .tb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    background: #14181F;
+  }
+  .tb-id {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tb-orb {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    background: #0A0C0F;
+    border: 1px solid rgba(255,255,255,0.14);
+    display: grid;
+    place-items: center;
+    font: 700 11px/1 ui-monospace, monospace;
+    color: #F0A432;
+  }
+  .talon-bay[data-state="calm"] .tb-orb { color: #8E99A8; }
+  .talon-bay[data-state="voice"] .tb-orb { color: #00C8E0; border-color: rgba(0,200,224,0.45); }
+
+  .tb-title b {
+    display: block;
+    font: 700 11.5px/1.1 ui-monospace, monospace;
+    letter-spacing: 0.08em;
+  }
+  .tb-title small {
+    font: 500 10px/1.2 ui-monospace, monospace;
+    color: #8E99A8;
+  }
+  .tb-gov {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font: 600 9.5px/1 ui-monospace, monospace;
+    color: #8E99A8;
+    padding: 4px 7px;
+    background: #0A0C0F;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 4px;
+  }
+  .pips { display: inline-flex; gap: 2px; }
+  .pips i { width: 8px; height: 4px; border-radius: 1px; background: #2A303A; }
+  .pips i.on { background: #F0A432; }
+
+  /* 2. Primary Stage: Active Statutory Gate / Decision Deck (HSKN* recessed stage) */
+  .tb-stage-wrap {
+    padding: 10px 10px 6px;
+  }
+  .tb-gate-card {
+    background: #0A0C0F;
+    border: 1px solid rgba(240, 164, 50, 0.38);
+    border-top: 2px solid #F0A432;
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .g-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 10px;
+    background: rgba(240, 164, 50, 0.08);
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    font: 600 10px/1 ui-monospace, monospace;
+    color: #F0A432;
+  }
+  .g-body {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .g-body h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #E8ECF1;
+  }
+  /* Repaired COA inside Right Bay */
+  .g-coa {
+    display: grid;
+    grid-template-columns: 78px 1fr 1fr;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 4px;
+    overflow: hidden;
+    font: 500 10px/1.25 ui-monospace, monospace;
+  }
+  .g-coa .lens {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 7px;
+    background: #12161C;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    color: #A6B0BD;
+  }
+  .g-coa > div:not(.lens) {
+    padding: 4px 6px;
+    border-top: 1px solid rgba(255,255,255,0.06);
+    border-left: 1px solid rgba(255,255,255,0.06);
+    color: #9BA6B4;
+  }
+  .g-coa > div.lbl { border-left: 0; color: #6E7887; }
+  .g-coa > div.win { color: #E8ECF1; font-weight: 600; }
+
+  .g-stat {
+    padding: 6px 8px;
+    background: #101318;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-left: 2.5px solid #E04538;
+    border-radius: 3px;
+    font: 500 10px/1.35 ui-monospace, monospace;
+    color: #C7D0DC;
+  }
+  .g-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .act-row {
+    display: grid;
+    grid-template-columns: 20px 1fr auto;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px 6px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255,255,255,0.13);
+    background: #14181F;
+    font: 600 11.5px/1 system-ui, sans-serif;
+    color: #E8ECF1;
+  }
+  .act-row.primary {
+    background: #E8ECF1;
+    color: #090B0E;
+    border-color: #E8ECF1;
+  }
+  .act-row .k {
+    width: 20px;
+    height: 20px;
+    border-radius: 3px;
+    display: grid;
+    place-items: center;
+    font: 700 10.5px/1 ui-monospace, monospace;
+    background: #090B0E;
+    color: #E8ECF1;
+  }
+  .act-row:not(.primary) .k {
+    background: #0A0C0F;
+    border: 1px solid rgba(255,255,255,0.16);
+    color: #9BA6B4;
+  }
+  .act-row small {
+    font: 600 9.5px/1 ui-monospace, monospace;
+    text-transform: uppercase;
+    opacity: 0.72;
+  }
+
+  /* Calm / Standing State */
+  .tb-calm-card {
+    background: #0A0C0F;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 6px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tb-calm-card b {
+    font: 600 11.5px/1.2 ui-monospace, monospace;
+    color: #E8ECF1;
+  }
+  .tb-calm-card span {
+    font-size: 11.5px;
+    color: #8E99A8;
+  }
+
+  /* 3. Middle Zone: Autonomous Standing-Order & Radio Wire (Not Chat Bubbles!) */
+  .tb-wire {
+    padding: 6px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border-top: 1px solid rgba(255,255,255,0.07);
+    margin-top: 4px;
+  }
+  .wire-hd {
+    display: flex;
+    justify-content: space-between;
+    font: 600 9.5px/1 ui-monospace, monospace;
+    letter-spacing: 0.06em;
+    color: #6E7887;
+    text-transform: uppercase;
+  }
+  .wire-row {
+    display: grid;
+    grid-template-columns: 42px 44px minmax(0, 1fr);
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.3;
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+  }
+  .wire-row time { font: 500 10px/1.3 ui-monospace, monospace; color: #6E7887; }
+  .wire-row code { font: 600 9.5px/1.3 ui-monospace, monospace; color: #9BA6B4; }
+  .wire-row span { color: #C7D0DC; }
+
+  /* 4. Bottom Zone: Voice-First PTT + Tactical Action Matrix (Replacing Text-Chat!) */
+  .tb-voice-deck {
+    padding: 9px 10px 10px;
+    background: #0D1014;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .quick-verbs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .qbtn {
+    padding: 5px 7px;
+    border-radius: 4px;
+    background: #151920;
+    border: 1px solid rgba(255,255,255,0.10);
+    font: 600 10px/1.2 ui-monospace, monospace;
+    color: #C7D0DC;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .qbtn i { font-style: normal; color: #6E7887; }
+
+  .ptt-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background: #161B22;
+    border: 1px solid rgba(255,255,255,0.15);
+    font: 600 10.5px/1.2 ui-monospace, monospace;
+    color: #E8ECF1;
+  }
+  .talon-bay[data-state="voice"] .ptt-bar {
+    background: rgba(0, 200, 224, 0.12);
+    border-color: #00C8E0;
+    color: #00C8E0;
+  }
+  .wave {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 12px;
+  }
+  .wave i {
+    width: 2.5px;
+    background: #6E7887;
+    border-radius: 1px;
+    height: 4px;
+  }
+  .talon-bay[data-state="voice"] .wave i {
+    background: #00C8E0;
+  }
+  .talon-bay[data-state="voice"] .wave i:nth-child(2) { height: 10px; }
+  .talon-bay[data-state="voice"] .wave i:nth-child(3) { height: 12px; }
+  .talon-bay[data-state="voice"] .wave i:nth-child(4) { height: 7px; }
+  .ptt-sub {
+    display: flex;
+    justify-content: space-between;
+    font: 500 9.5px/1 ui-monospace, monospace;
+    color: #6E7887;
+  }
+</style>
+</head>
+<body>
+
+<div class="ctrl-bar">
+  <div class="ctrl-group" role="group" aria-label="Right TALON Bay State">
+    <span class="ctrl-lbl">TALON Right Bay:</span>
+    <button type="button" class="cbtn" data-tstate="gate" aria-pressed="true">1 · Statutory Gate Active</button>
+    <button type="button" class="cbtn" data-tstate="voice" aria-pressed="false">2 · Voice PTT Live [Hold V]</button>
+    <button type="button" class="cbtn" data-tstate="calm" aria-pressed="false">3 · All Gates Clear</button>
+  </div>
+  <span class="ctrl-lbl">Click any Bottom Crew Deck bay below to inspect its L2 panel &#8595;</span>
+</div>
+
+<div class="console-frame">
+  <!-- L3 TOPBAR -->
+  <div class="topbar">
+    <div class="brand"><i></i>SENTINEL</div>
+    <div class="vsep"></div>
+    <div class="inc-selector">S-05 · Encinal Canyon WUI <span>34°04.7'N 118°52.2'W</span></div>
+    <div class="t-pod amber"><i class="dot"></i>PHASE D · GATE 09:42</div>
+    <div class="t-pod">TFR &lt; 400' AGL</div>
+    <div class="t-pod">LIVE · T+00:06 · 03:53</div>
+    <div class="t-pod">A. RAO · AUTH</div>
+  </div>
+
+  <!-- WORKSPACE SPLIT -->
+  <div class="main-split">
+    <!-- LEFT: 3D TERRAIN + RISING L2 BENTO + L1 5-BAY CREW DECK -->
+    <div class="map-column">
+      <div class="map-upper">
+        <div class="map-tools" title="Left-parked Map Tools">
+          <span>3D</span>
+          <span>IR</span>
+          <span>+</span>
+          <span>&#8722;</span>
+        </div>
+        <div class="map-hdg">HDG 340° · RNG 5.2 KM · DEM 2.0X</div>
+        <div class="uav-pip" title="Pinned inside map frame — never bleeds behind decision cards">
+          <div class="uav-pip-hd"><span>FT-01 · IR</span><span>BAT 81%</span></div>
+          <div class="uav-pip-body">
+            <div class="uav-lock">980°C · HEAD</div>
+            <div class="uav-pip-ft"><span>HDG 069°</span><span>628M</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="map-mid">
+        <div class="map-markers">
+          <div class="m-tag warn">CHOKE · ENCINAL HAIRPIN<small>1 lane outbound · SH-12 en route</small></div>
+          <div class="m-tag">RTE-A · PCH SOUTH<small>Proposed primary · 16m clear</small></div>
+        </div>
+
+        <!-- L2 Rising Bento Panel -->
+        <div class="l2-panel" id="l2Panel">
+          <div class="l2-head">
+            <span id="l2Title">03 · EGRESS &amp; EXPOSURE BAY <small>— Evac Zones + Structures at Risk paired</small></span>
+            <button type="button" class="l2-close" id="l2Close">CLOSE [ESC]</button>
+          </div>
+          <div class="l2-stage" id="l2Stage"></div>
+        </div>
+      </div>
+
+      <!-- L1: 5-Bay TALON-Curated Crew Deck -->
+      <div class="crew-deck" role="tablist" aria-label="Bottom Crew Deck">
+        <button type="button" class="deck-seg" data-bay="recon" aria-expanded="false">
+          <div class="ds-top"><span>01 · Recon</span><span class="ds-prov">MEA</span></div>
+          <div class="ds-val">FT-01 · IR Lock</div>
+          <div class="ds-sub">GOES + S-7 mast</div>
+        </button>
+        <button type="button" class="deck-seg" data-bay="firewx" aria-expanded="false">
+          <div class="ds-top"><span>02 · Fire &amp; Wx</span><span class="ds-prov">MEA/MOD</span></div>
+          <div class="ds-val">28G41 kt · 5.3 ac</div>
+          <div class="ds-sub">120 ac at +60m</div>
+        </button>
+        <button type="button" class="deck-seg attn" data-bay="egress" aria-expanded="true">
+          <div class="ds-top"><span>03 · Egress</span><span class="ds-prov">MOD/AUT</span></div>
+          <div class="ds-val">Gate · 10 Homes</div>
+          <div class="ds-sub">Z1 Order · Rte A</div>
+        </button>
+        <button type="button" class="deck-seg" data-bay="fleet" aria-expanded="false">
+          <div class="ds-top"><span>04 · Fleet</span><span class="ds-prov">MEA</span></div>
+          <div class="ds-val">6 Units · 81% Floor</div>
+          <div class="ds-sub">2 UAV · 4 Ground</div>
+        </button>
+        <button type="button" class="deck-seg" data-bay="nets" aria-expanded="false">
+          <div class="ds-top"><span>05 · Nets &amp; Log</span><span class="ds-prov">ICS-205</span></div>
+          <div class="ds-val">4 Divs · 7 Marks</div>
+          <div class="ds-sub">ANF Cmd · TAK OK</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- RIGHT: DEDICATED FULL-HEIGHT TALON COPILOT BAY -->
+    <aside class="talon-bay" id="talonBay" data-state="gate" aria-label="TALON Autonomous Copilot Bay">
+      <div>
+        <!-- Zone 1: Governance & Orb Header -->
+        <div class="tb-head">
+          <div class="tb-id">
+            <div class="tb-orb">&#9678;</div>
+            <div class="tb-title">
+              <b>TALON COPILOT</b>
+              <small id="tbStatus">1 statutory gate open · [1]–[2]</small>
+            </div>
+          </div>
+          <div class="tb-gov" title="ISA-18.2 Interrupt Budget + Standing Orders">
+            <span>BUDGET 1/2</span>
+            <span class="pips"><i class="on"></i><i></i></span>
+            <span>SO &#9662;</span>
+          </div>
+        </div>
+
+        <!-- Zone 2: Primary Decision / Statutory Gate Stage -->
+        <div class="tb-stage-wrap">
+          <div class="tb-gate-card" id="gateStage">
+            <div class="g-bar">
+              <span>PROPOSAL · EGRESS AGENT</span>
+              <span>LAPSE IN 09:42</span>
+            </div>
+            <div class="g-body">
+              <h3>Plan P-1: Evacuate Zone 1, Warn Zone 2</h3>
+
+              <div class="g-coa">
+                <div class="lens"><span>LENS: <b>NOW</b> · +15M · +30M · +60M</span><span>[MOD] 5.3 AC</span></div>
+                <div class="lbl">METRIC</div>
+                <div class="win">COA A · PCH (REC)</div>
+                <div>COA B · NORTH</div>
+                <div class="lbl">CLEAR Z1</div>
+                <div class="win">16 MIN</div>
+                <div>17 MIN</div>
+                <div class="lbl">HAIRPIN</div>
+                <div>37 HOMES</div>
+                <div class="win">16 HOMES</div>
+              </div>
+
+              <div class="g-stat">
+                <b>STATUTORY GATE:</b> 382 households · OWNED Geofence + SH-12 · <b>REQ &#8594; LASD / OES</b>
+              </div>
+
+              <div class="g-actions">
+                <div class="act-row primary"><span class="k">1</span><span>Authorize Plan P-1</span><small>Commit</small></div>
+                <div class="act-row"><span class="k">2</span><span>Reject &amp; Log Dissent</span><small>Q / W / E</small></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tb-calm-card" id="calmStage" hidden>
+            <b>ALL OPERATOR GATES CLEAR</b>
+            <span>TALON is fusing S-7 LWIR, FT-01 IR, and RAWS wind under SO-2 / SO-4. Next check on threshold breach.</span>
+          </div>
+        </div>
+
+        <!-- Zone 3: Compact Autonomous & Radio Wire -->
+        <div class="tb-wire">
+          <div class="wire-hd"><span>Autonomous &amp; Radio Wire</span><span>[Log · Review]</span></div>
+          <div class="wire-row"><time>T+05:30</time><code>[YOU]</code><span>Escalated mutual aid · DZ-3 + E-33</span></div>
+          <div class="wire-row"><time>T+04:10</time><code>[SO-2]</code><span>FT-02 launched to north shoulder</span></div>
+          <div class="wire-row"><time>T+00:30</time><code>[SO-2]</code><span>FT-01 thermal lock confirmed</span></div>
+        </div>
+      </div>
+
+      <!-- Zone 4: Voice-First PTT + Tactical Action Buttons -->
+      <div class="tb-voice-deck">
+        <div class="quick-verbs">
+          <div class="qbtn"><span>WHY COA A?</span><i>[W]</i></div>
+          <div class="qbtn"><span>VOICE SITREP</span><i>[S]</i></div>
+          <div class="qbtn"><span>HAIL E-31 / SH-12</span><i>[@]</i></div>
+          <div class="qbtn"><span>PUSH ATAK PINS</span><i>[P]</i></div>
+        </div>
+        <div class="ptt-bar" id="pttBar">
+          <span id="pttLabel">&#9679; HOLD [V] PUSH TO TALK · VOICE / HAIL</span>
+          <span class="wave"><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+        <div class="ptt-sub">
+          <span>NET: ANF CMD · EARS ON [M]</span>
+          <span>[/] Cmd line fallback</span>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  const BAYS = {
+    recon: {
+      title: "01 · RECON & ISR BAY",
+      sub: "Live EO/IR Gimbal + Multi-Sensor Confirmation",
+      cells: [
+        { k: ["FT-01 GIMBAL", "[MEA]"], v: "IR LOCK · 980°C", s: "Orbiting Encinal head · 1,200 ft AGL · EO/IR switch" },
+        { k: ["S-7 MAST + GOES", "[MEA]"], v: "2/2 CONFIRMED", s: "Cross-azimuth match · permit registry clear" }
+      ]
+    },
+    firewx: {
+      title: "02 · FIRE BEHAVIOR & WEATHER BAY",
+      sub: "RAWS Telemetry + Isochrone Growth Curve Paired",
+      cells: [
+        { k: ["RAWS ENCINAL", "[MEA]"], v: "NE 28 KT · G41 KT", s: "RH 11% · Temp 84°F · 10-hr fuel moisture 4%" },
+        { k: ["SPREAD PROJECTION", "[MOD]"], v: "5.3 AC → 120 AC", s: "+15m: 19 ac · +30m: 46 ac · +60m: 120 ac" }
+      ]
+    },
+    egress: {
+      title: "03 · EGRESS & EXPOSURE BAY",
+      sub: "Evacuation Zones + Arrival-Ordered Structures Paired",
+      cells: [
+        { k: ["ZONES & ROUTES", "[AUT]"], v: "Z1 ORDER · Z2 WARN", s: "37 + 345 homes · Rte A PCH open (choke at hairpin)" },
+        { k: ["STRUCTURES AT RISK", "[MOD]"], v: "10 HOMES IN +60M", s: "Next arrival: H-14 in 18m · H-09 in 22m · 0 reached" }
+      ]
+    },
+    fleet: {
+      title: "04 · AIR & GROUND FLEET BAY",
+      sub: "Endurance Trails + Division Assignments",
+      cells: [
+        { k: ["AUTONOMOUS UAS", "[MEA]"], v: "FT-01 81% · FT-02 94%", s: "Handover floor 25% · SO-3 auto-RTL at 8%" },
+        { k: ["GROUND UNITS", "[MEA]"], v: "E-31 · E-32 · SH-12 · DZ-3", s: "E-31 on scene · SH-12 holding hairpin traffic" }
+      ]
+    },
+    nets: {
+      title: "05 · ICS-205 NETS & TIMELINE BAY",
+      sub: "Human Division Leaders + Key Incident Marks",
+      cells: [
+        { k: ["ICS-205 BRIDGE", "[AUT]"], v: "4 DIV LEADERS ONLINE", s: "1-click Hail + ATAK waypoint push per division" },
+        { k: ["INCIDENT RECORD", "[MEA]"], v: "7 TIMELINE MARKS", s: "Jump to any detection, gate, dissent, or revision" }
+      ]
+    }
+  };
+
+  const l2Panel = document.getElementById("l2Panel");
+  const l2Title = document.getElementById("l2Title");
+  const l2Stage = document.getElementById("l2Stage");
+  const segBtns = document.querySelectorAll(".deck-seg[data-bay]");
+
+  function renderBay(id) {
+    if (!id) {
+      l2Panel.hidden = true;
+      segBtns.forEach(b => b.setAttribute("aria-expanded", "false"));
+      return;
+    }
+    const b = BAYS[id];
+    l2Panel.hidden = false;
+    l2Title.innerHTML = `${b.title} <small>— ${b.sub}</small>`;
+    l2Stage.innerHTML = b.cells.map(c =>
+      `<div class="l2-cell"><div class="l2-cell-k"><span>${c.k[0]}</span><span>${c.k[1]}</span></div><div class="l2-cell-v">${c.v}</div><div class="l2-cell-sub">${c.s}</div></div>`
+    ).join("");
+    segBtns.forEach(btn => btn.setAttribute("aria-expanded", String(btn.dataset.bay === id)));
+  }
+
+  segBtns.forEach(btn => btn.addEventListener("click", () => {
+    const open = btn.getAttribute("aria-expanded") === "true";
+    renderBay(open ? null : btn.dataset.bay);
+  }));
+  document.getElementById("l2Close").addEventListener("click", () => renderBay(null));
+
+  const talonBay = document.getElementById("talonBay");
+  const gateStage = document.getElementById("gateStage");
+  const calmStage = document.getElementById("calmStage");
+  const tbStatus = document.getElementById("tbStatus");
+  const pttLabel = document.getElementById("pttLabel");
+  const stateBtns = document.querySelectorAll(".cbtn[data-tstate]");
+
+  stateBtns.forEach(btn => btn.addEventListener("click", () => {
+    const st = btn.dataset.tstate;
+    talonBay.setAttribute("data-state", st);
+    stateBtns.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tstate === st)));
+    gateStage.hidden = st === "calm";
+    calmStage.hidden = st !== "calm";
+    if (st === "gate") {
+      tbStatus.textContent = "1 statutory gate open · [1]–[2]";
+      pttLabel.innerHTML = "&#9679; HOLD [V] PUSH TO TALK · VOICE / HAIL";
+    } else if (st === "voice") {
+      tbStatus.textContent = "Transmitting on ANF CMD · TALON ducked";
+      pttLabel.innerHTML = "&#9679; LIVE TX: \"TALON, compare Route B smoke…\"";
+    } else {
+      tbStatus.textContent = "Watching · 4 standing actions logged";
+      pttLabel.innerHTML = "&#9679; HOLD [V] PUSH TO TALK · VOICE / HAIL";
+    }
+  }));
+
+  renderBay("egress");
+</script>
+</body>
+</html>

@@ -1,0 +1,955 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel 2027 · Visual-First Spatial UI &amp; getone.one TALON Edge Capsule</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+    color: var(--color-text-primary, #e8ecf2);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Host Switcher Controls */
+  .top-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .beat-tabs, .theme-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .sw-btn {
+    appearance: none;
+    border: 1px solid var(--color-border-primary, rgba(128,128,128,0.26));
+    background: var(--color-background-secondary, rgba(128,128,128,0.08));
+    color: var(--color-text-secondary, #9aa3b2);
+    font: 600 11px/1.2 var(--font-sans, system-ui, sans-serif);
+    padding: 6px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .sw-btn:hover { color: var(--color-text-primary, #fff); }
+  .sw-btn[aria-pressed="true"] {
+    background: var(--color-text-primary, #eceef2);
+    color: var(--color-background-primary, #0b0d11);
+    border-color: var(--color-text-primary, #eceef2);
+  }
+
+  /* =========================================================================
+     2027 FULL-SCREEN MAP CANVAS + FLOATING SPATIAL SURFACES
+     Night = Pure Obsidian + Dot-Matrix | Day = Google-Stitch Tactile Porcelain
+     ========================================================================= */
+  .viewport {
+    --v-bg: #080A0E;
+    --v-card: linear-gradient(180deg, rgba(22, 25, 31, 0.94) 0%, rgba(14, 16, 20, 0.96) 100%);
+    --v-well: #0A0C10;
+    --v-pill: rgba(16, 18, 23, 0.90);
+    --v-rail: #0B0D11;
+    --v-border: rgba(255, 255, 255, 0.11);
+    --v-border-sub: rgba(255, 255, 255, 0.06);
+    --v-ink-1: #F2F5F8;
+    --v-ink-2: #A2ACB9;
+    --v-ink-3: #687382;
+    --v-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --v-cta-bg: #F2F5F8;
+    --v-cta-ink: #090B0E;
+    --v-cyan: #18D2EB;
+    --v-amber: #FFAA33;
+    --v-red: #F04B3E;
+    --v-green: #2FD482;
+
+    position: relative;
+    min-height: 510px;
+    border-radius: 16px;
+    overflow: hidden;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--v-ink-1);
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--v-border);
+    background:
+      radial-gradient(circle at 46% 48%, rgba(240, 96, 36, 0.22), transparent 34%),
+      radial-gradient(circle at 38% 54%, rgba(24, 210, 235, 0.09), transparent 46%),
+      radial-gradient(rgba(255,255,255,0.065) 1px, transparent 1px),
+      var(--v-bg);
+    background-size: 100% 100%, 100% 100%, 20px 20px, 100% 100%;
+    transition: background 220ms ease, color 220ms ease;
+  }
+
+  /* 2027 Modern Tactile Day Theme (Google Stitch / Clean Spatial White) */
+  .viewport[data-mode="day"] {
+    --v-bg: #DCE3EA;
+    --v-card: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(246, 248, 251, 0.98) 100%);
+    --v-well: #EFF2F6;
+    --v-pill: rgba(255, 255, 255, 0.92);
+    --v-rail: #12151B; /* Keep getone.one dark obsidian contrast capsule even on light map! */
+    --v-border: rgba(15, 23, 36, 0.11);
+    --v-border-sub: rgba(15, 23, 36, 0.06);
+    --v-ink-1: #0E131B;
+    --v-ink-2: #4A5565;
+    --v-ink-3: #7A8699;
+    --v-shadow: 0 14px 34px rgba(15, 23, 36, 0.12), 0 1px 2px rgba(15, 23, 36, 0.06);
+    --v-cta-bg: #0E131B;
+    --v-cta-ink: #FFFFFF;
+    --v-cyan: #0088A3;
+    --v-amber: #C97300;
+    --v-red: #D93426;
+    --v-green: #158A50;
+
+    background:
+      radial-gradient(circle at 46% 48%, rgba(235, 88, 34, 0.20), transparent 34%),
+      radial-gradient(circle at 38% 54%, rgba(0, 148, 178, 0.11), transparent 46%),
+      radial-gradient(rgba(15, 23, 36, 0.07) 1px, transparent 1px),
+      linear-gradient(160deg, #E5ECE6 0%, #D9E2EC 100%);
+    background-size: 100% 100%, 100% 100%, 20px 20px, 100% 100%;
+  }
+
+  /* ---- Floating Top Status Bar (Slim, Minimal, Uncluttered) ---- */
+  .v-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: 12px;
+    background: var(--v-pill);
+    border: 1px solid var(--v-border);
+    box-shadow: var(--v-shadow);
+    backdrop-filter: blur(12px);
+  }
+  .v-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    font-size: 12.5px;
+    letter-spacing: 0.08em;
+  }
+  .v-logo svg { width: 18px; height: 18px; }
+  .v-inc {
+    font-size: 12.5px;
+    font-weight: 600;
+    margin-right: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .v-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--v-well);
+    border: 1px solid var(--v-border-sub);
+    color: var(--v-ink-2);
+  }
+  .v-badge.amber {
+    color: var(--v-amber);
+    background: color-mix(in srgb, var(--v-amber) 13%, var(--v-well));
+    border-color: color-mix(in srgb, var(--v-amber) 32%, transparent);
+  }
+  .v-badge.replay {
+    color: var(--v-cyan);
+    background: color-mix(in srgb, var(--v-cyan) 12%, var(--v-well));
+    border-color: color-mix(in srgb, var(--v-cyan) 30%, transparent);
+  }
+  .v-clock {
+    font: 600 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--v-well);
+    border: 1px solid var(--v-border-sub);
+  }
+
+  /* ---- Middle Full-Bleed Map Area: Map Visuals Left + Floating Card + getone.one Edge Capsule Right ---- */
+  .v-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    flex: 1;
+  }
+
+  .v-map-space {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 290px;
+  }
+
+  /* Spatial Map Callouts (Visual Graphics on the 3D Terrain!) */
+  .map-scene {
+    flex: 1;
+    min-width: 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 6px;
+  }
+  .uav-mini-pip {
+    width: 206px;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #0D1015;
+    border: 1px solid rgba(255,255,255,0.16);
+    box-shadow: 0 12px 28px rgba(0,0,0,0.4);
+    color: #F2F5F8;
+  }
+  .uav-mini-hd {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 9px;
+    font: 600 10px/1 ui-monospace, monospace;
+    background: rgba(255,255,255,0.05);
+  }
+  .uav-mini-view {
+    height: 76px;
+    position: relative;
+    background:
+      radial-gradient(circle at 55% 48%, rgba(255, 112, 36, 0.55), rgba(224, 52, 38, 0.18) 38%, #090C10 72%);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 6px 8px;
+    font: 500 9.5px/1 ui-monospace, monospace;
+  }
+  .uav-box {
+    align-self: center;
+    margin-top: 8px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255,255,255,0.75);
+    background: rgba(240, 75, 62, 0.82);
+    font-weight: 700;
+    font-size: 9.5px;
+  }
+  .uav-mini-ft {
+    display: flex;
+    justify-content: space-between;
+    color: rgba(242,245,248,0.78);
+  }
+
+  .spatial-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sp-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: var(--v-pill);
+    border: 1px solid var(--v-border);
+    box-shadow: var(--v-shadow);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .sp-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--v-cyan);
+  }
+  .sp-dot.fire { background: var(--v-red); box-shadow: 0 0 0 4px rgba(240,75,62,0.2); }
+
+  /* ---- Floating Contextual Card (Appears ONLY on Trigger / Decision / Voice — NEVER a full-height sidebar!) ---- */
+  .v-float-card {
+    width: min(368px, 100%);
+    margin-left: auto;
+    border-radius: 14px;
+    background: var(--v-card);
+    border: 1px solid var(--v-border);
+    box-shadow: var(--v-shadow);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    position: relative;
+    overflow: hidden;
+  }
+  /* Subtle 2027 Google-Stitch style atmospheric top edge wash */
+  .v-float-card.warn-wash::before {
+    content: "";
+    position: absolute;
+    top: 0; left: 0; right: 0; height: 56px;
+    background: radial-gradient(80% 100% at 50% 0%, color-mix(in srgb, var(--v-amber) 16%, transparent), transparent);
+    pointer-events: none;
+  }
+  .v-float-card.crit-wash::before {
+    content: "";
+    position: absolute;
+    top: 0; left: 0; right: 0; height: 56px;
+    background: radial-gradient(80% 100% at 50% 0%, color-mix(in srgb, var(--v-red) 18%, transparent), transparent);
+    pointer-events: none;
+  }
+
+  .fc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    position: relative;
+  }
+  .fc-kicker {
+    font: 600 10.5px/1 ui-monospace, monospace;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--v-ink-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fc-timer {
+    font: 700 13px/1 ui-monospace, monospace;
+    color: var(--v-amber);
+    padding: 4px 8px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--v-amber) 12%, var(--v-well));
+  }
+  .fc-title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+  }
+
+  /* Recessed Visual Stage inside Card (outer 14px - pad 5px = 9px concentric!) */
+  .fc-visual-well {
+    background: var(--v-well);
+    border: 1px solid var(--v-border-sub);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  /* Visual COA Comparison Bars (Replaces Text-Heavy Table!) */
+  .coa-bars {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .coa-tile {
+    padding: 8px 9px;
+    border-radius: 8px;
+    background: var(--v-pill);
+    border: 1px solid var(--v-border-sub);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .coa-tile.rec {
+    border-color: var(--v-cyan);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v-cyan) 35%, transparent);
+  }
+  .coa-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .coa-big {
+    font: 700 17px/1 ui-monospace, monospace;
+    color: var(--v-ink-1);
+  }
+  .coa-big small {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--v-ink-3);
+  }
+  .vbar-track {
+    height: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--v-ink-3) 22%, transparent);
+    overflow: hidden;
+  }
+  .vbar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--v-cyan);
+  }
+  .vbar-fill.alt { background: var(--v-ink-3); }
+  .coa-sub {
+    font-size: 10px;
+    color: var(--v-ink-2);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Visual Household Exposure Segmented Strip */
+  .exposure-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .exp-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .exp-segbar {
+    display: grid;
+    grid-template-columns: 22fr 78fr;
+    gap: 3px;
+    height: 8px;
+  }
+  .exp-segbar i:first-child { background: var(--v-red); border-radius: 4px 1px 1px 4px; }
+  .exp-segbar i:last-child { background: var(--v-amber); border-radius: 1px 4px 4px 1px; opacity: 0.8; }
+  .exp-leg {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--v-ink-2);
+  }
+
+  /* Visual Radial Gauge for 90s Risk Sprint */
+  .sprint-grid {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+  }
+  .drone-pills {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dp-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--v-pill);
+    border: 1px solid var(--v-border-sub);
+    font-size: 11px;
+  }
+  .dp-row b { font-size: 11px; }
+  .dp-tag {
+    font: 600 9.5px/1 ui-monospace, monospace;
+    color: var(--v-green);
+  }
+
+  /* Tactile Action Buttons */
+  .fc-actions {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 7px;
+  }
+  .act-btn {
+    padding: 9px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--v-border);
+    background: var(--v-well);
+    color: var(--v-ink-1);
+    font: 600 12px/1 var(--font-sans, sans-serif);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .act-btn.primary {
+    background: var(--v-cta-bg);
+    color: var(--v-cta-ink);
+    border-color: transparent;
+  }
+  .act-btn kbd {
+    font: 700 10px/1 ui-monospace, monospace;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(128,128,128,0.22);
+  }
+
+  /* ---- getone.one-INSPIRED RIGHT EDGE TALON CAPSULE (Minimal, Obsidian, Dot-Matrix, Voice-First!) ---- */
+  .one-edge-dock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 6px;
+    border-radius: 999px;
+    background: var(--v-rail);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
+    color: #F2F5F8;
+  }
+  /* 1. TALON Dot-Matrix Orb ALWAYS ON TOP */
+  .one-orb-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: #171A21;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    display: grid;
+    place-items: center;
+    position: relative;
+  }
+  .one-orb-btn svg { width: 26px; height: 26px; }
+  /* 2. Sub-agent orchestration dots cleanly grouped inside subtle inner track */
+  .one-subagents {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .one-subagents i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.22);
+  }
+  .one-subagents i.on-cyan { background: #18D2EB; box-shadow: 0 0 6px #18D2EB; }
+  .one-subagents i.on-amber { background: #FFAA33; box-shadow: 0 0 6px #FFAA33; }
+  .one-subagents i.on-green { background: #2FD482; }
+
+  /* 3. Voice PTT Mic Trigger directly below */
+  .one-mic-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14);
+    display: grid;
+    place-items: center;
+    font: 700 10px/1 ui-monospace, monospace;
+    color: #F2F5F8;
+  }
+  .one-mic-btn.live {
+    background: #18D2EB;
+    color: #07090C;
+    border-color: #18D2EB;
+    box-shadow: 0 0 0 4px rgba(24, 210, 235, 0.25);
+  }
+
+  /* ---- Bottom Visual Crew Deck (Sparklines, Gauges, Mini-Visuals — Not Walls of Text!) ---- */
+  .v-bottom-area {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* Replay Scrubber Bar (Visible ONLY in Beat 1 Replay Mode!) */
+  .replay-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    border-radius: 11px;
+    background: var(--v-pill);
+    border: 1px solid var(--v-border);
+    font-size: 11px;
+  }
+  .rp-track {
+    flex: 1;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--v-well);
+    position: relative;
+    overflow: hidden;
+  }
+  .rp-fill {
+    width: 64%;
+    height: 100%;
+    background: var(--v-cyan);
+    border-radius: 999px;
+  }
+
+  .v-crew-deck {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  @media (min-width: 680px) {
+    .v-crew-deck {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  .v-seg {
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: var(--v-pill);
+    border: 1px solid var(--v-border);
+    box-shadow: var(--v-shadow);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .v-seg-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .v-seg-lbl {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--v-ink-3);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .v-seg-num {
+    font: 650 12px/1.2 ui-monospace, monospace;
+    color: var(--v-ink-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Mini SVG Visuals inside every Deck Segment */
+  .mini-viz {
+    flex: none;
+    width: 38px;
+    height: 22px;
+  }
+</style>
+</head>
+<body>
+
+<div class="top-controls">
+  <div class="beat-tabs" role="group" aria-label="Story Flow Beats">
+    <button type="button" class="sw-btn" data-beat="replay" aria-pressed="false">1 · 03:47 Replay + 911/Sensor Trigger</button>
+    <button type="button" class="sw-btn" data-beat="sprint" aria-pressed="false">2 · 90s Multi-Drone Risk Sprint</button>
+    <button type="button" class="sw-btn" data-beat="gate" aria-pressed="true">3 · Visual COA Gate (Zero Text-Wall)</button>
+    <button type="button" class="sw-btn" data-beat="voice" aria-pressed="false">4 · Floating Voice HUD [Hold V]</button>
+  </div>
+  <div class="theme-tabs" role="group" aria-label="Day / Night Theme">
+    <button type="button" class="sw-btn" data-theme="night" aria-pressed="true">Night (03:47 Obsidian)</button>
+    <button type="button" class="sw-btn" data-theme="day" aria-pressed="false">Day (2027 Tactile White)</button>
+  </div>
+</div>
+
+<div class="viewport" id="vp" data-mode="night">
+  <!-- Slim Topbar -->
+  <div class="v-topbar">
+    <div class="v-logo">
+      <svg viewBox="0 0 20 20" fill="none"><rect x="2" y="2" width="16" height="16" rx="5" stroke="currentColor" stroke-width="1.6" opacity=".45"/><path d="M10 4.5L14.5 14L10 11.8L5.5 14Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <span>SENTINEL</span>
+    </div>
+    <div class="v-inc">
+      <span id="topTitle">Encinal Canyon · WUI Breakout</span>
+      <span class="v-badge amber" id="topBadge">GATE · 09:42</span>
+      <span class="v-badge" id="devBadge">DEV SIMULATOR [~]</span>
+    </div>
+    <span class="v-clock" id="topClock">03:53 AM · T+06:00</span>
+  </div>
+
+  <!-- Full-Screen Map Stage + Minimal getone.one Right Edge Capsule -->
+  <div class="v-stage">
+    <div class="v-map-space">
+      <!-- Left/Center Spatial Map Visuals -->
+      <div class="map-scene">
+        <div class="uav-mini-pip" id="uavPip">
+          <div class="uav-mini-hd"><span>FT-01 THERMAL · FT-02 LIDAR</span><span>81%</span></div>
+          <div class="uav-mini-view">
+            <div class="uav-box" id="uavLock">980°C FLAME LOCK</div>
+            <div class="uav-mini-ft"><span>50M TO HOMES</span><span>1,200 FT</span></div>
+          </div>
+        </div>
+        <div class="spatial-tags">
+          <div class="sp-chip"><i class="sp-dot fire"></i><span id="mapTag1">Spread Cone: +15m / +30m</span></div>
+          <div class="sp-chip"><i class="sp-dot"></i><span id="mapTag2">COA A · 16m Clear</span></div>
+        </div>
+      </div>
+
+      <!-- Contextual Floating Card (Visual-First! Changes per Beat) -->
+      <article class="v-float-card warn-wash" id="floatCard"></article>
+    </div>
+
+    <!-- getone.one-INSPIRED MINIMAL RIGHT EDGE CAPSULE (TALON Orb ON TOP + Sub-Agent Dots + Voice PTT) -->
+    <aside class="one-edge-dock" aria-label="TALON Minimal Edge Presence">
+      <div class="one-orb-btn" title="TALON Core (Dot-Matrix Telemetry)">
+        <!-- Dot-matrix circular constellation inspired by getone.one -->
+        <svg viewBox="0 0 28 28" fill="currentColor">
+          <circle cx="14" cy="4" r="1.3"/><circle cx="19" cy="5.5" r="1.3"/><circle cx="22.5" cy="9" r="1.3"/>
+          <circle cx="24" cy="14" r="1.3"/><circle cx="22.5" cy="19" r="1.3"/><circle cx="19" cy="22.5" r="1.3"/>
+          <circle cx="14" cy="24" r="1.3"/><circle cx="9" cy="22.5" r="1.3"/><circle cx="5.5" cy="19" r="1.3"/>
+          <circle cx="4" cy="14" r="1.3"/><circle cx="5.5" cy="9" r="1.3"/><circle cx="9" cy="5.5" r="1.3"/>
+          <circle cx="14" cy="14" r="2.2" fill="#18D2EB"/>
+        </svg>
+      </div>
+      <div class="one-subagents" title="Active Sub-Agents: Recon · Spread · Egress · Dispatch">
+        <i class="on-cyan"></i>
+        <i class="on-amber"></i>
+        <i class="on-green"></i>
+        <i></i>
+      </div>
+      <div class="one-mic-btn" id="micBtn" title="Hold [V] Push-to-Talk Voice">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Bottom Area: Replay Scrubber (Beat 1) + Visual-First 5-Segment Crew Deck -->
+  <div class="v-bottom-area">
+    <div class="replay-bar" id="replayBar" hidden>
+      <b>&#9654; ARCHIVE REPLAY · 01:15 AM Permitted Burn</b>
+      <div class="rp-track"><div class="rp-fill"></div></div>
+      <span>04:12 / 06:30 · Watching footage</span>
+    </div>
+
+    <div class="v-crew-deck">
+      <div class="v-seg">
+        <div class="v-seg-info"><span class="v-seg-lbl">Recon ISR</span><span class="v-seg-num">2 Drones Live</span></div>
+        <svg class="mini-viz" viewBox="0 0 38 22"><circle cx="11" cy="11" r="7" fill="none" stroke="#18D2EB" stroke-width="1.8" stroke-dasharray="3 2"/><circle cx="11" cy="11" r="2.5" fill="#18D2EB"/><rect x="23" y="6" width="12" height="10" rx="2" fill="none" stroke="currentColor" opacity=".45"/></svg>
+      </div>
+      <div class="v-seg">
+        <div class="v-seg-info"><span class="v-seg-lbl">Wind &amp; Spread</span><span class="v-seg-num">28 mph · 5.3 ac</span></div>
+        <svg class="mini-viz" viewBox="0 0 38 22"><path d="M2 19 Q 14 18, 22 12 T 36 3" fill="none" stroke="#FFAA33" stroke-width="2"/><path d="M2 19 Q 14 18, 22 12 T 36 3 L 36 20 L 2 20 Z" fill="#FFAA33" opacity=".18"/></svg>
+      </div>
+      <div class="v-seg">
+        <div class="v-seg-info"><span class="v-seg-lbl">Exposure</span><span class="v-seg-num">47 Homes Path</span></div>
+        <svg class="mini-viz" viewBox="0 0 38 22"><rect x="2" y="8" width="10" height="6" rx="2" fill="#F04B3E"/><rect x="14" y="8" width="14" height="6" rx="2" fill="#FFAA33"/><rect x="30" y="8" width="6" height="6" rx="2" fill="currentColor" opacity=".2"/></svg>
+      </div>
+      <div class="v-seg">
+        <div class="v-seg-info"><span class="v-seg-lbl">Fleet Health</span><span class="v-seg-num">81% · 94% Bat</span></div>
+        <svg class="mini-viz" viewBox="0 0 38 22"><rect x="3" y="5" width="6" height="12" rx="1.5" fill="#2FD482"/><rect x="11" y="5" width="6" height="12" rx="1.5" fill="#2FD482"/><rect x="19" y="5" width="6" height="12" rx="1.5" fill="#2FD482"/><rect x="27" y="5" width="6" height="12" rx="1.5" fill="currentColor" opacity=".2"/></svg>
+      </div>
+      <div class="v-seg">
+        <div class="v-seg-info"><span class="v-seg-lbl">Time-Skip / Net</span><span class="v-seg-num">4 Divs · &gt;&gt; 2x</span></div>
+        <svg class="mini-viz" viewBox="0 0 38 22"><rect x="4" y="9" width="3" height="5" rx="1" fill="#18D2EB"/><rect x="10" y="5" width="3" height="13" rx="1" fill="#18D2EB"/><rect x="16" y="7" width="3" height="9" rx="1" fill="#18D2EB"/><rect x="22" y="10" width="3" height="4" rx="1" fill="currentColor" opacity=".3"/><path d="M30 7l6 4-6 4z" fill="currentColor" opacity=".65"/></svg>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const floatCard = document.getElementById("floatCard");
+  const replayBar = document.getElementById("replayBar");
+  const topTitle = document.getElementById("topTitle");
+  const topBadge = document.getElementById("topBadge");
+  const topClock = document.getElementById("topClock");
+  const micBtn = document.getElementById("micBtn");
+  const uavLock = document.getElementById("uavLock");
+  const mapTag1 = document.getElementById("mapTag1");
+  const mapTag2 = document.getElementById("mapTag2");
+
+  const BEATS = {
+    replay: {
+      cls: "v-float-card crit-wash",
+      replay: true,
+      mic: false,
+      title: "Archive · S-04 Permitted Burn",
+      badge: ["REPLAYING FOOTAGE", "v-badge replay"],
+      clock: "03:47:03 AM · LIVE ALERT",
+      lock: "ARCHIVE EO FEED",
+      m1: "Incoming Trigger: Encinal Ridge",
+      m2: "Auto-Dispatching FT-01 + FT-02",
+      html: `
+        <div class="fc-head">
+          <span class="fc-kicker" style="color:var(--v-red)">&#9679; LIVE PREEMPTION · DUAL TRIGGER</span>
+          <span class="fc-timer" style="color:var(--v-red)">00:03s</span>
+        </div>
+        <h3 class="fc-title">911 Call + S-7 Thermal Spike · Encinal Ridge</h3>
+        <div class="fc-visual-well">
+          <div class="sprint-grid">
+            <svg viewBox="0 0 76 76" width="74" height="74">
+              <circle cx="38" cy="38" r="30" fill="none" stroke="rgba(128,128,128,0.2)" stroke-width="6"/>
+              <circle cx="38" cy="38" r="30" fill="none" stroke="var(--v-red)" stroke-width="6" stroke-dasharray="165 190" stroke-linecap="round" transform="rotate(-90 38 38)"/>
+              <text x="38" y="37" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700" font-family="monospace">89%</text>
+              <text x="38" y="49" text-anchor="middle" fill="gray" font-size="8" font-family="sans-serif">RISK</text>
+            </svg>
+            <div class="drone-pills">
+              <div class="dp-row"><b>911 CAD + LWIR +48°C</b><span class="dp-tag" style="color:var(--v-amber)">MATCH</span></div>
+              <div class="dp-row"><b>FT-01 Camera + FT-02 LiDAR</b><span class="dp-tag">LAUNCHED</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="fc-actions">
+          <div class="act-btn primary"><span>Switch to Live (Bookmark Replay)</span><kbd>1</kbd></div>
+          <div class="act-btn"><span>Voice Brief</span><kbd>V</kbd></div>
+        </div>`
+    },
+    sprint: {
+      cls: "v-float-card warn-wash",
+      replay: false,
+      mic: false,
+      title: "Encinal Canyon · 90s Verification",
+      badge: ["90S SPRINT · 00:52", "v-badge amber"],
+      clock: "03:47:55 AM · T+00:52",
+      lock: "980°C + LIDAR MESH",
+      m1: "Active Brush Fire · 50m to Homes",
+      m2: "14yr Unburned Fuel Bed",
+      html: `
+        <div class="fc-head">
+          <span class="fc-kicker">90-SECOND VERIFICATION WINDOW</span>
+          <span class="fc-timer">38s LEFT</span>
+        </div>
+        <h3 class="fc-title">Confirmed Active Fire · Escalate Rescue?</h3>
+        <div class="fc-visual-well">
+          <div class="sprint-grid">
+            <svg viewBox="0 0 76 76" width="74" height="74">
+              <circle cx="38" cy="38" r="30" fill="none" stroke="rgba(128,128,128,0.2)" stroke-width="6"/>
+              <circle cx="38" cy="38" r="30" fill="none" stroke="var(--v-amber)" stroke-width="6" stroke-dasharray="172 190" stroke-linecap="round" transform="rotate(-90 38 38)"/>
+              <text x="38" y="37" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700" font-family="monospace">50m</text>
+              <text x="38" y="49" text-anchor="middle" fill="gray" font-size="8">TO HOMES</text>
+            </svg>
+            <div class="drone-pills">
+              <div class="dp-row"><b>FT-01 EO/IR</b><span class="dp-tag">FLAME VERIFIED</span></div>
+              <div class="dp-row"><b>FT-02 LiDAR</b><span class="dp-tag">47 HOMES IN CONE</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="fc-actions">
+          <div class="act-btn primary"><span>Alert Fire + Stage Evac</span><kbd>1</kbd></div>
+          <div class="act-btn"><span>Hold / Inspect</span><kbd>2</kbd></div>
+        </div>`
+    },
+    gate: {
+      cls: "v-float-card warn-wash",
+      replay: false,
+      mic: false,
+      title: "Encinal Canyon · WUI Breakout",
+      badge: ["GATE · 09:42", "v-badge amber"],
+      clock: "03:53 AM · T+06:00",
+      lock: "980°C FLAME LOCK",
+      m1: "Spread Cone: +15m / +30m",
+      m2: "COA A · 16m Clear",
+      html: `
+        <div class="fc-head">
+          <span class="fc-kicker">EVACUATION GATE · VISUAL COA</span>
+          <span class="fc-timer">09:42</span>
+        </div>
+        <h3 class="fc-title">Plan P-1: Zone 1 Order + Zone 2 Warning</h3>
+        <div class="fc-visual-well">
+          <div class="coa-bars">
+            <div class="coa-tile rec">
+              <div class="coa-top"><span>COA A · PCH</span><span style="color:var(--v-cyan);font-size:9.5px">BEST</span></div>
+              <div class="coa-big">16m <small>clear</small></div>
+              <div class="vbar-track"><div class="vbar-fill" style="width:82%"></div></div>
+              <div class="coa-sub"><span>Low smoke</span><span>37 cars</span></div>
+            </div>
+            <div class="coa-tile">
+              <div class="coa-top"><span>COA B · North</span><span style="color:var(--v-ink-3);font-size:9.5px">ALT</span></div>
+              <div class="coa-big">17m <small>clear</small></div>
+              <div class="vbar-track"><div class="vbar-fill alt" style="width:68%"></div></div>
+              <div class="coa-sub"><span>Flank smoke</span><span>16 cars</span></div>
+            </div>
+          </div>
+          <div class="exposure-strip">
+            <div class="exp-head"><span>382 Households Protected</span><span style="color:var(--v-amber)">REQ &#8594; Sheriff/OES</span></div>
+            <div class="exp-segbar"><i></i><i></i></div>
+            <div class="exp-leg"><span>37 Mandatory Order</span><span>345 Early Warning</span></div>
+          </div>
+        </div>
+        <div class="fc-actions">
+          <div class="act-btn primary"><span>Authorize Plan P-1</span><kbd>1</kbd></div>
+          <div class="act-btn"><span>Reject / Dissent</span><kbd>2</kbd></div>
+        </div>`
+    },
+    voice: {
+      cls: "v-float-card",
+      replay: false,
+      mic: true,
+      title: "Encinal Canyon · WUI Breakout",
+      badge: ["VOICE COPILOT LIVE", "v-badge replay"],
+      clock: "03:54 AM · T+07:12",
+      lock: "FT-02 ROUTE SCAN",
+      m1: "Highlighting Route B Flank",
+      m2: "SH-12 Holding Hairpin",
+      html: `
+        <div class="fc-head">
+          <span class="fc-kicker" style="color:var(--v-cyan)">&#9679; VOICE INTERACTION · ZERO TYPING</span>
+          <span class="fc-timer" style="color:var(--v-cyan)">LIVE MIC</span>
+        </div>
+        <h3 class="fc-title">“TALON, show smoke risk on Route B and hail E-31.”</h3>
+        <div class="fc-visual-well">
+          <svg viewBox="0 0 300 36" width="100%" height="36">
+            <g fill="var(--v-cyan)">
+              <rect x="18" y="14" width="4" height="8" rx="2"/><rect x="28" y="9" width="4" height="18" rx="2"/>
+              <rect x="38" y="4" width="4" height="28" rx="2"/><rect x="48" y="11" width="4" height="14" rx="2"/>
+              <rect x="58" y="6" width="4" height="24" rx="2"/><rect x="68" y="13" width="4" height="10" rx="2"/>
+              <rect x="78" y="8" width="4" height="20" rx="2"/><rect x="88" y="3" width="4" height="30" rx="2"/>
+              <rect x="98" y="10" width="4" height="16" rx="2"/><rect x="108" y="14" width="4" height="8" rx="2"/>
+              <rect x="118" y="7" width="4" height="22" rx="2"/><rect x="128" y="12" width="4" height="12" rx="2"/>
+              <rect x="138" y="5" width="4" height="26" rx="2"/><rect x="148" y="11" width="4" height="14" rx="2"/>
+              <rect x="158" y="15" width="4" height="6" rx="2"/><rect x="168" y="9" width="4" height="18" rx="2"/>
+              <rect x="178" y="13" width="4" height="10" rx="2"/><rect x="188" y="6" width="4" height="24" rx="2"/>
+              <rect x="198" y="12" width="4" height="12" rx="2"/><rect x="208" y="15" width="4" height="6" rx="2"/>
+            </g>
+          </svg>
+          <div class="drone-pills">
+            <div class="dp-row"><b>Map Action</b><span class="dp-tag" style="color:var(--v-cyan)">ROUTE B PLUME LIT</span></div>
+            <div class="dp-row"><b>Radio Patch Ready</b><span class="dp-tag">E-31 · TAC-2</span></div>
+          </div>
+        </div>
+        <div class="fc-actions">
+          <div class="act-btn primary"><span>Send Hail to E-31</span><kbd>1</kbd></div>
+          <div class="act-btn"><span>Keep Route A</span><kbd>Esc</kbd></div>
+        </div>`
+    }
+  };
+
+  function setBeat(id) {
+    const b = BEATS[id];
+    floatCard.className = b.cls;
+    floatCard.innerHTML = b.html;
+    replayBar.hidden = !b.replay;
+    micBtn.classList.toggle("live", b.mic);
+    topTitle.textContent = b.title;
+    topBadge.textContent = b.badge[0];
+    topBadge.className = b.badge[1];
+    topClock.textContent = b.clock;
+    uavLock.textContent = b.lock;
+    mapTag1.textContent = b.m1;
+    mapTag2.textContent = b.m2;
+    document.querySelectorAll(".sw-btn[data-beat]").forEach(btn =>
+      btn.setAttribute("aria-pressed", String(btn.dataset.beat === id))
+    );
+  }
+
+  document.querySelectorAll(".sw-btn[data-beat]").forEach(btn =>
+    btn.addEventListener("click", () => setBeat(btn.dataset.beat))
+  );
+
+  const vp = document.getElementById("vp");
+  document.querySelectorAll(".sw-btn[data-theme]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      vp.setAttribute("data-mode", btn.dataset.theme);
+      document.querySelectorAll(".sw-btn[data-theme]").forEach(b =>
+        b.setAttribute("aria-pressed", String(b === btn))
+      );
+    })
+  );
+
+  setBeat("gate");
+</script>
+</body>
+</html>
