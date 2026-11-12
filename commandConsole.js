@@ -272,15 +272,19 @@ export async function mountConsole(app) {
                 patch[pk] = toks[k];
         engine.setPalette(patch);
     }
-    const themeMode = () => (document.documentElement.getAttribute('data-theme') === 'daylight' ? 'daylight' : 'dark');
+    const themeMode = () => (document.documentElement.getAttribute('data-theme') === 'daylight' || document.body.getAttribute('data-skin') === 'daylight' ? 'daylight' : 'dark');
     let themeTimer = 0;
     function applyTheme(mode) {
-        if (mode === 'daylight')
+        if (mode === 'daylight') {
             document.documentElement.setAttribute('data-theme', 'daylight');
-        else
+            document.body.setAttribute('data-skin', 'daylight');
+        }
+        else {
             document.documentElement.removeAttribute('data-theme');
+            document.body.removeAttribute('data-skin');
+        }
         store.set('theme', mode);
-        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'daylight' ? '#E6E3DA' : '#07080B');
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'daylight' ? '#DCE3EA' : '#080A0E');
         // P7: the 3D engine follows the theme — Field High-Lux is a daylight cockpit, not
         // light chrome floating on a black canvas (visual audit 2026-10-30, split-brain HIGH).
         engine.setLighting(mode === 'daylight' ? 'day' : 'night', 900);
@@ -290,6 +294,7 @@ export async function mountConsole(app) {
         window.clearTimeout(themeTimer);
         themeTimer = window.setTimeout(() => document.documentElement.classList.remove('theme-swapping'), 420);
         applyTokens();
+        keys.delete('top');
         schedule();
     }
     const ui = {
@@ -3163,7 +3168,8 @@ export async function mountConsole(app) {
     // ------------------------------------------------------------------ start
     // Theme posture first (A3): stored tokens apply before the first paint, and the
     // engine's palette rides the same CSS variables (readDesignTokens → setPalette).
-    applyTheme(store.get('theme', 'dark'));
+    const urlSkin = params.get('skin') === 'daylight' || params.get('theme') === 'daylight' ? 'daylight' : params.get('skin') === 'dark' || params.get('theme') === 'dark' ? 'dark' : null;
+    applyTheme(urlSkin ?? store.get('theme', 'dark'));
     // P1 record loop: a first-time visitor to the canonical console boots INSIDE the record —
     // reviewing the closed S-04 permitted-burn incident — until the S-05 breakout preempts.
     // Suites and deep links are unaffected: the choreography requires both `situation` and

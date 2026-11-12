@@ -1244,136 +1244,179 @@ button.lrow { appearance: none; background: none; border: 0; color: inherit; fon
 .refs .chip { height: auto; padding: 3px 8px; text-align: left; white-space: normal; font-size: var(--fs-caption); }
 
 /* ==========================================================================
-   FIELD HIGH-LUX — [data-theme="daylight"]
-   A battalion chief steps out of a dark EOC onto a truck hood in 10,000-lux
-   sun: warm tactical alabaster surfaces, deep obsidian ink, bold structural
-   borders, zero reliance on outer glow. The TS layer toggles
-   data-theme="daylight" on <html> (Settings popover: EOC Darkroom / Field
-   High-Lux). Every semantic token the components use is overridden here.
-   DOCUMENTED LIMITATION: the 3D terrain engine keeps its dark palette —
-   --plan-* deliberately stay the dark-theme values so the WebGL bridge keeps
-   feeding the dark map; only the CSS surface aliases (--map-*, --state-*,
-   --viz-*, --prov-*) switch to darker map-ink variants.
+   2027 TACTILE DAYLIGHT PORCELAIN — :root[data-theme="daylight"] & body[data-skin="daylight"]
+   Crisp porcelain cards (#FFFFFF..#F6F8FB), #EFF2F6 recessed wells, #0E131B obsidian
+   ink, sunlit 3D Encinal terrain, and persistent dark #12151B getone.one edge capsule.
    ========================================================================== */
 :root[data-theme="daylight"] {
   color-scheme: light;
 
-  /* surfaces */
-  --bg-canvas: #E6E3DA;
-  --bg-surface-1: #F2F0EA;
-  --bg-surface-2: #F7F5EF;
-  --bg-surface-3: #FAF8F2;
-  --bg-glass: rgba(242, 240, 234, .92);
-  --bg-sunken: rgba(17, 20, 28, .06);
-  --bg-raised: rgba(17, 20, 28, .045);
-  --bg-hover: rgba(17, 20, 28, .06);
-  --bg-pressed: rgba(17, 20, 28, .10);
+  /* Phase 4 porcelain spatial tokens */
+  --color-background-primary: #DCE3EA;
+  --color-card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(246, 248, 251, 0.98) 100%);
+  --color-well: #EFF2F6;
+  --color-rail: #12151B;
+  --color-border-primary: rgba(15, 23, 36, 0.11);
+  --color-border-sub: rgba(15, 23, 36, 0.07);
+  --color-text-primary: #0E131B;
+  --color-text-secondary: #4A5565;
+  --color-shadow: 0 14px 34px rgba(15, 23, 36, 0.12);
 
-  /* borders & hairlines — bold, structural */
-  --border-subtle: rgba(17, 20, 28, .12);
-  --border-default: rgba(17, 20, 28, .22);
-  --border-strong: rgba(17, 20, 28, .38);
-  --border-specular-top: rgba(255, 255, 255, .85);
-  --outline-media-inset: rgba(17, 20, 28, .18);
+  /* semantic surfaces */
+  --bg-canvas: #DCE3EA;
+  --bg-surface-1: #FFFFFF;
+  --bg-surface-2: rgba(255, 255, 255, 0.97);
+  --bg-surface-3: #F8FAFC;
+  --bg-glass: rgba(255, 255, 255, 0.93);
+  --bg-sunken: #EFF2F6;
+  --bg-raised: #F3F6FA;
+  --bg-hover: rgba(15, 23, 36, 0.05);
+  --bg-pressed: rgba(15, 23, 36, 0.09);
 
-  /* text (all tiers ≥4.9:1 on #F2F0EA, ≥4.3:1 on #E6E3DA) */
-  --text-1: #11141C;
-  --text-2: #3F4451;
-  --text-3: #4A4F5C;
-  --text-4: #555A68;
-  --text-inverse: #F2F0EA;
-  --icon: #3F4451;
-  --icon-strong: #11141C;
+  /* crisp 1px structural borders */
+  --border-subtle: rgba(15, 23, 36, 0.08);
+  --border-default: rgba(15, 23, 36, 0.12);
+  --border-strong: rgba(15, 23, 36, 0.24);
+  --border-specular-top: rgba(255, 255, 255, 0.90);
+  --outline-media-inset: rgba(15, 23, 36, 0.16);
 
-  /* state */
-  --talon: #5B3FD0;
-  --talon-ink: #4E35B8;
-  --talon-soft: rgba(91, 63, 208, .10);
-  --working: #1D5FA8;
-  --working-soft: rgba(29, 95, 168, .10);
-  --needs: #8A5300;
-  --needs-soft: rgba(138, 83, 0, .10);
-  --done: #1B6B41;
-  --done-soft: rgba(27, 107, 65, .10);
-  --critical: #B3271A;
-  --critical-soft: rgba(179, 39, 26, .09);
-  --idle: #6B7280;
-  --focus-ring: 0 0 0 2px var(--bg-surface-1), 0 0 0 4px var(--text-1); /* dark ink ring */
-  --focus-halo: rgba(17, 20, 28, .12);
+  /* text (all tiers ≥ 4.8:1 WCAG AA on #FFFFFF and #EFF2F6) */
+  --text-1: #0E131B;
+  --text-2: #4A5565;
+  --text-3: #525E70;
+  --text-4: #5B6779;
+  --text-inverse: #FFFFFF;
+  --icon: #4A5565;
+  --icon-strong: #0E131B;
+
+  /* state (zero purple — tactical cyan/ocean, amber, emerald, vermilion) */
+  --talon: #0079A8;
+  --talon-ink: #00668E;
+  --talon-soft: rgba(0, 121, 168, 0.10);
+  --working: #155E95;
+  --working-soft: rgba(21, 94, 149, 0.10);
+  --needs: #9A5800;
+  --needs-soft: rgba(154, 88, 0, 0.10);
+  --done: #157A46;
+  --done-soft: rgba(21, 122, 70, 0.10);
+  --critical: #C42B1E;
+  --critical-soft: rgba(196, 43, 30, 0.09);
+  --idle: #647082;
+  --focus-ring: 0 0 0 2px var(--bg-surface-1), 0 0 0 4px var(--text-1);
+  --focus-halo: rgba(15, 23, 36, 0.12);
 
   /* tints */
-  --tint-critical-bg: rgba(179, 39, 26, .09);
-  --tint-warning-bg: rgba(138, 83, 0, .10);
-  --tint-talon-bg: rgba(91, 63, 208, .10);
-  --tint-committed-bg: rgba(0, 121, 168, .10);
-  --tint-working-bg: rgba(29, 95, 168, .10);
-  --tint-done-bg: rgba(27, 107, 65, .10);
+  --tint-critical-bg: rgba(196, 43, 30, 0.09);
+  --tint-warning-bg: rgba(154, 88, 0, 0.10);
+  --tint-talon-bg: rgba(0, 121, 168, 0.10);
+  --tint-committed-bg: rgba(0, 136, 163, 0.10);
+  --tint-working-bg: rgba(21, 94, 149, 0.10);
+  --tint-done-bg: rgba(21, 122, 70, 0.10);
 
-  /* map ink (CSS aliases only — see limitation note above) */
+  /* map ink */
   --map-cyan: #0079A8;
   --map-amber: #B4501E;
-  --map-red: #B3271A;
+  --map-red: #C42B1E;
   --map-fire: #C2410C;
-  --map-ok: #157F3D;
+  --map-ok: #157A46;
   --map-sand: #7A5E1F;
-  --state-proposed: #3B55C4;
+  --state-proposed: #2E54B8;
   --state-expiring: var(--needs);
   --state-committed: var(--map-cyan);
-  --state-lapsed: #5C6370;
+  --state-lapsed: #5C6675;
   --state-draft: var(--map-amber);
   --state-compromised: var(--map-red);
-  --viz-1: #B84A00;
-  --viz-2: #3B5FCC;
-  --prov-measured: #1D5FA8;
+  --viz-1: #C2410C;
+  --viz-2: #2E54B8;
+  --prov-measured: #155E95;
   --prov-modeled: #B4501E;
-  --prov-authored: #5B3FD0;
+  --prov-authored: #4A5565;
 
-  /* component tokens — solid light panels, darker neutral shadows */
-  --btn-bg: linear-gradient(180deg, rgba(17, 20, 28, .04) 0%, rgba(17, 20, 28, .015) 100%);
-  --btn-shadow: inset 0 1px 0 rgba(255, 255, 255, .85), 0 1px 2px rgba(23, 26, 34, .18);
-  --btn-shadow-active: inset 0 1px 0 rgba(255, 255, 255, .25), inset 0 1px 3px rgba(23, 26, 34, .22);
-  --opt-bg: linear-gradient(180deg, rgba(17, 20, 28, .035) 0%, rgba(17, 20, 28, .012) 100%);
-  --opt-bg-rec: linear-gradient(180deg, rgba(17, 20, 28, .07) 0%, rgba(17, 20, 28, .025) 100%);
-  --opt-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), 0 2px 4px rgba(23, 26, 34, .14);
-  --opt-shadow-active: inset 0 1px 0 rgba(255, 255, 255, .2), inset 0 1px 3px rgba(23, 26, 34, .2);
-  --inset-well: inset 0 1px 2px rgba(17, 20, 28, .14);
-  --inset-input: inset 0 1px 2px rgba(17, 20, 28, .12);
-  --inset-field: inset 0 1px 3px rgba(17, 20, 28, .14);
-  --surface-inverse: #11141C;
-  --wordmark-gradient: linear-gradient(180deg, #11141C 0%, #2A2F3A 60%, #3F4451 100%);
-  --shadow-1: 0 8px 24px rgba(23, 26, 34, .16);
-  --shadow-2: 0 18px 50px rgba(23, 26, 34, .24);
+  /* component tokens — tactile porcelain panels */
+  --btn-bg: linear-gradient(180deg, #FFFFFF 0%, #F4F6FA 100%);
+  --btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 36, 0.08);
+  --btn-shadow-active: inset 0 1px 2px rgba(15, 23, 36, 0.14);
+  --opt-bg: #FFFFFF;
+  --opt-bg-rec: #0E131B;
+  --opt-shadow: 0 1px 2px rgba(15, 23, 36, 0.06);
+  --opt-shadow-active: inset 0 1px 2px rgba(15, 23, 36, 0.16);
+  --inset-well: inset 0 1px 2px rgba(15, 23, 36, 0.07);
+  --inset-input: inset 0 1px 2px rgba(15, 23, 36, 0.08);
+  --inset-field: inset 0 1px 2px rgba(15, 23, 36, 0.09);
+  --surface-inverse: #0E131B;
+  --wordmark-gradient: linear-gradient(180deg, #0E131B 0%, #27303F 100%);
+  --shadow-1: 0 8px 22px rgba(15, 23, 36, 0.10);
+  --shadow-2: 0 14px 34px rgba(15, 23, 36, 0.14);
 
-  /* themed-surface tokens (mirrors of the dark Tier-3 set above) */
-  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 0 0 .5px rgba(17, 20, 28, .05), 0 2px 6px rgba(23, 26, 34, .10), 0 18px 44px -18px rgba(23, 26, 34, .22);
-  --track-line: rgba(17, 20, 28, .24);
-  --track-future-fill: rgba(17, 20, 28, .3);
-  --pip-off: rgba(17, 20, 28, .18);
-  --tick-off: rgba(17, 20, 28, .16);
-  --bar-track: rgba(17, 20, 28, .14);
-  --switch-track: rgba(17, 20, 28, .22);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 12px 30px rgba(15, 23, 36, 0.11), 0 1px 2px rgba(15, 23, 36, 0.06);
+  --track-line: rgba(15, 23, 36, 0.18);
+  --track-future-fill: rgba(15, 23, 36, 0.24);
+  --pip-off: rgba(15, 23, 36, 0.16);
+  --tick-off: rgba(15, 23, 36, 0.14);
+  --bar-track: rgba(15, 23, 36, 0.12);
+  --switch-track: rgba(15, 23, 36, 0.20);
   --switch-track-on: var(--talon);
-  --switch-knob: #F7F5EF;
+  --switch-knob: #FFFFFF;
   --switch-knob-on: #FFFFFF;
 
-  /* primary CTA inverts for high lux (bug fix 2026-11-11): the dark-theme white pill
-     is ~1:1 against alabaster — the daylight primary is dark ink with alabaster type */
   --btn-primary-bg: var(--text-1);
   --btn-primary-bg-hover: color-mix(in srgb, var(--text-1) 88%, var(--p-slate-12));
   --btn-primary-bg-active: color-mix(in srgb, var(--text-1) 82%, var(--p-slate-12));
-  --btn-primary-border: color-mix(in srgb, var(--text-1) 80%, transparent);
-  --btn-primary-shadow: inset 0 1px 0 var(--p-alpha-b-30), 0 1px 2px var(--p-alpha-b-30);
+  --btn-primary-border: color-mix(in srgb, var(--text-1) 85%, transparent);
+  --btn-primary-shadow: 0 2px 6px var(--p-alpha-b-30);
   --btn-primary-shadow-active: inset 0 1px 2px var(--p-alpha-b-45);
 }
 
-/* daylight component adjustments that tokens alone can't express
-   (track/pip/tick/switch/glass values moved into the token block above — zero-raw-hex contract) */
-:root[data-theme="daylight"] .glass, :root[data-theme="daylight"] .card, :root[data-theme="daylight"] .widget, :root[data-theme="daylight"] .pop { border-width: 2px; } /* structural borders survive high lux (spec's 1.5px quantizes to 1px at DPR 1 in Chromium — 2px delivers the bold intent) */
-:root[data-theme="daylight"] .btn.primary { color: var(--text-inverse); } /* dark ink pill carries alabaster type, not the dark-theme --n-0 */
-:root[data-theme="daylight"] .glass::after { opacity: .03; }
-:root[data-theme="daylight"] .exercise::before { background: var(--bg-surface-1); }
-:root[data-theme="daylight"] .track .mk::before { box-shadow: 0 0 0 2px var(--bg-surface-3); }
-:root[data-theme="daylight"] .chart .hdot { stroke: var(--bg-surface-2); }
+/* Direct body[data-skin="daylight"] selector parity (consumes :root porcelain primitives — zero raw hex outside :root) */
+body[data-skin="daylight"] {
+  color-scheme: light;
+  --color-background-primary: var(--p-day-bg);
+  --color-card-bg: var(--p-day-card-bg);
+  --color-well: var(--p-day-well);
+  --color-rail: var(--p-day-rail);
+  --color-border-primary: var(--p-day-border);
+  --color-border-sub: var(--p-day-border-sub);
+  --color-text-primary: var(--p-day-text-1);
+  --color-text-secondary: var(--p-day-text-2);
+  --color-shadow: var(--p-day-shadow);
+  --bg: var(--p-day-bg);
+  --bg-canvas: var(--p-day-bg);
+  --bg-surface-1: var(--p-day-surface-1);
+  --bg-surface-2: var(--p-day-surface-2);
+  --bg-surface-3: var(--p-day-surface-3);
+  --bg-glass: var(--p-day-glass);
+  --bg-sunken: var(--p-day-well);
+  --bg-raised: var(--p-day-raised);
+  --bg-hover: var(--p-day-hover);
+  --bg-pressed: var(--p-day-pressed);
+  --surface-glass: var(--p-day-glass);
+  --surface-solid: var(--p-day-surface-1);
+  --surface-card: var(--p-day-surface-2);
+  --surface-glass-strong: var(--p-day-surface-3);
+  --surface-raised: var(--p-day-raised);
+  --surface-hover: var(--p-day-hover);
+  --surface-pressed: var(--p-day-pressed);
+  --surface-sunken: var(--p-day-well);
+  --border: var(--p-day-border);
+  --border-subtle: var(--p-day-border-sub);
+  --border-default: var(--p-day-border);
+  --border-strong: var(--p-day-border-strong);
+  --text-1: var(--p-day-text-1);
+  --text-2: var(--p-day-text-2);
+  --text-3: var(--p-day-text-3);
+  --text-4: var(--p-day-text-4);
+  --shadow-2: var(--p-day-shadow-2);
+}
+
+:root[data-theme="daylight"] .btn.primary, body[data-skin="daylight"] .btn.primary { color: var(--text-inverse); }
+:root[data-theme="daylight"] .opt.rec, body[data-skin="daylight"] .opt.rec { background: var(--text-1); border-color: var(--text-1); color: var(--text-inverse); }
+:root[data-theme="daylight"] .opt.rec b, body[data-skin="daylight"] .opt.rec b { color: var(--text-inverse); }
+:root[data-theme="daylight"] .opt.rec .tag, body[data-skin="daylight"] .opt.rec .tag { color: color-mix(in srgb, var(--text-inverse) 78%, transparent); }
+:root[data-theme="daylight"] .opt.rec .k, body[data-skin="daylight"] .opt.rec .k { background: var(--text-inverse); color: var(--text-1); border-color: transparent; box-shadow: none; }
+:root[data-theme="daylight"] .glass::after, body[data-skin="daylight"] .glass::after { opacity: .02; }
+:root[data-theme="daylight"] .exercise::before, body[data-skin="daylight"] .exercise::before { background: var(--bg-surface-1); }
+:root[data-theme="daylight"] .track .mk::before, body[data-skin="daylight"] .track .mk::before { box-shadow: 0 0 0 2px var(--bg-surface-3); }
+:root[data-theme="daylight"] .chart .hdot, body[data-skin="daylight"] .chart .hdot { stroke: var(--bg-surface-1); }
 
 /* ==========================================================================
    AVIONICS CRAFT & SIGNATURE SPATIAL INTERACTIONS (2026-11-03)
