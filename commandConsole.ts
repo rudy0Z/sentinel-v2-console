@@ -705,6 +705,77 @@ export async function mountConsole(app: HTMLElement) {
       <h2>${esc(s.label)}</h2></article>`;
   }
 
+  /** Phase 2: 89% Historical Risk Radial Arc Gauge for the 90s Verification Sprint card. */
+  function sprintGaugeHtml(sitId: string, it: TalonItem): string {
+    if (it.id !== 'detect') return '';
+    const meta: Record<string, { pct: number; tone: string; trig: string; trigTag: string; uav: string; uavTag: string }> = {
+      'wui-breakout': { pct: 89, tone: 'var(--critical)', trig: 'S-7 Thermal Mast', trigTag: 'LWIR SENSOR + GOES-18', uav: 'FT-01 · EO/IR + FT-02 · LiDAR', uavTag: '90S SPRINT' },
+      contain: { pct: 74, tone: 'var(--needs)', trig: 'S-7 Thermal Mast', trigTag: 'LWIR + CAD MATCH', uav: 'FT-01 · EO/IR Recon', uavTag: '90S SPRINT' },
+      'small-incident': { pct: 42, tone: 'var(--needs)', trig: 'Coastal Thermal Mast', trigTag: 'LWIR SENSOR', uav: 'FT-01 · EO/IR Sweep', uavTag: '90S SPRINT' },
+      falsepos: { pct: 28, tone: 'var(--working)', trig: 'Thermal Mast + Registry', trigTag: 'PLOT AU-2214', uav: 'FT-01 · EO Visual Check', uavTag: '90S SPRINT' },
+    };
+    const cfg = meta[sitId] ?? meta['wui-breakout'];
+    const circ = 2 * Math.PI * 27;
+    const dash = ((cfg.pct / 100) * circ).toFixed(1);
+    return `<div class="sprint-well">
+      <div class="sprint-grid">
+        <svg class="risk-gauge" viewBox="0 0 72 72" width="64" height="64" role="img" aria-label="${cfg.pct}% historical breakout risk correlation">
+          <circle class="rg-track" cx="36" cy="36" r="27" fill="none" stroke-width="5.5"/>
+          <circle class="rg-arc" cx="36" cy="36" r="27" fill="none" stroke-width="5.5" style="stroke:${cfg.tone};stroke-dasharray:${dash} ${circ.toFixed(1)}" stroke-linecap="round" transform="rotate(-90 36 36)"/>
+          <text class="rg-val" x="36" y="35" text-anchor="middle">${cfg.pct}%</text>
+          <text class="rg-lbl" x="36" y="47" text-anchor="middle">RISK</text>
+        </svg>
+        <div class="drone-pills">
+          <div class="dp-row"><b>${esc(cfg.trig)}</b><span class="dp-tag">${esc(cfg.trigTag)}</span></div>
+          <div class="dp-row"><b>${esc(cfg.uav)}</b><span class="dp-tag ok">${esc(cfg.uavTag)}</span></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  /** Phase 2: Visual COA Comparison Bars + Statutory Gate with Household Exposure Segmented Strip. */
+  function renderGate(it: TalonItem, ps: PlayerState, decide: boolean, coaShut: boolean): { compare: string; gate: string } {
+    let compare = '';
+    if (it.compare) {
+      const prim = ps.primary;
+      const rows = it.compare.rows;
+      const isEvac = it.compare.cols.some((c) => !!c.route);
+      const tiles = it.compare.cols.map((c, idx) => {
+        const rec = !!c.recommended;
+        const r0 = rows[0]?.values[idx] ?? '–';
+        const r1 = rows[1]?.values[idx] ?? '';
+        const fill = rec ? '0.82' : '0.44';
+        const bigLabel = isEvac ? 'to clear' : (rows[0]?.label.toLowerCase() ?? '');
+        const buffText = isEvac ? (rec ? '+17M BUFF' : '+0M TIGHT') : (rec ? 'RECOMMENDED' : 'ALTERNATE');
+        const subLeft = isEvac ? `${r1}${rec ? ' · Low smoke' : ' · Flank'}` : r1;
+        return `<button type="button" class="coa-tile hd${rec ? ' rec' : ''}" data-act="coa" data-route="${c.route ?? ''}" aria-pressed="${prim === c.route}" ${decide ? '' : 'disabled'}>
+          <div class="coa-top"><b>${rec ? '<i class="pick" title="TALON recommends"></i>' : ''}${esc(c.label)}${c.sub ? ` · ${esc(c.sub)}` : ''}</b><span class="coa-badge ${rec ? 'best' : 'alt'}">${rec ? 'BEST' : 'ALT'}</span></div>
+          <div class="coa-big">${esc(r0)} <small>${esc(bigLabel)}</small></div>
+          <div class="vbar-track" aria-hidden="true"><div class="vbar-fill${rec ? '' : ' alt'}" style="--fill:${fill}"></div></div>
+          <div class="coa-sub"><span>${esc(subLeft)}</span><span class="coa-buff ${rec ? 'ok' : ''}">${esc(buffText)}</span></div>
+        </button>`;
+      }).join('');
+      const detailRows = isEvac ? rows.slice(2) : rows.slice(2);
+      compare = `<button class="coa-tog" data-act="coatog" data-item="${it.id}" aria-expanded="${coaShut ? 'false' : 'true'}"><span>${coaShut ? 'Compare courses of action' : 'Hide COA comparison'}</span>${ic(coaShut ? 'down' : 'up', 'xs')}</button><div class="coa" role="group" aria-label="Courses of action">${timeLensHtml(ps)}<div class="coa-visual">${tiles}</div>${detailRows.map((r) => `<div class="rl">${esc(r.label)}</div>${r.values.map((v, i) => `<div class="v${r.best === i ? ' best' : ''}">${esc(v)}</div>`).join('')}`).join('')}</div>`;
+    }
+    let exposureHtml = '';
+    const hhMatch = it.gate?.reach ? /(\d+)\s*\+\s*(\d+)\s*households/i.exec(it.gate.reach) : null;
+    if (hhMatch) {
+      const mand = Number(hhMatch[1]);
+      const warn = Number(hhMatch[2]);
+      const tot = mand + warn;
+      const mandFr = Math.max(18, Math.min(82, Math.round((mand / Math.max(1, tot)) * 100)));
+      const warnFr = 100 - mandFr;
+      exposureHtml = `<div class="exposure-strip" role="group" aria-label="Household exposure: ${mand} Mandatory, ${warn} Warning">
+        <div class="exp-head"><span><b>${tot}</b> Households in Envelope</span><span class="exp-meta">${mand} Mandatory | ${warn} Warning</span></div>
+        <div class="exp-segbar" style="--exp-a:${mandFr}fr;--exp-b:${warnFr}fr" aria-hidden="true"><i class="mand"></i><i class="warn"></i></div>
+        <div class="exp-leg"><span><i class="exp-sw mand" aria-hidden="true"></i>${mand} Mandatory</span><span><i class="exp-sw warn" aria-hidden="true"></i>${warn} Warning</span></div>
+      </div>`;
+    }
+    const gate = it.gate ? `<div class="gate"><b>${esc(it.gate.label)}</b>${it.gate.reach ? `<span class="stakes" style="${STAKES_STYLE}">${esc(it.gate.reach)}</span>` : ''}${exposureHtml}${it.gate.check ? `<span class="check">${ic('check', 'xs')}${esc(it.gate.check)}</span>` : ''}${it.gate.fragility ? `<span class="fragility" title="The plan's own blind spot — what would invalidate it">⚠ Fragile if: ${esc(it.gate.fragility)}</span>` : ''}${(it.gate.owns || it.gate.reqs) ? `<span class="authsplit">${it.gate.owns ? `<span class="auth-pill owned" title="Executed directly under the fire side's own authority">OWNED · ${esc(it.gate.owns)}</span>` : ''}${it.gate.reqs ? `<span class="auth-pill req" title="Unified-command requisition — an external authority (Sheriff / OES) executes this part">REQ → ${esc(it.gate.reqs)}</span>` : ''}</span>` : ''}<span class="lapse">If it lapses: ${esc(it.gate.onExpire ?? 'nothing is sent')}</span></div>` : '';
+    return { compare, gate };
+  }
+
   function focusCard(o: OpenItem, ps: PlayerState, dSince: TalonEntry[] = []): string {
     const it = o.item;
     const t = ps.t;
@@ -713,21 +784,14 @@ export async function mountConsole(app: HTMLElement) {
     const agent = talon.agentName(it.agent);
     let opts = it.options ?? [];
     const draftNow = ui.dissent?.item === it.id ? it.options?.find((x) => x.id === ui.dissent!.option) : null;
-    let compare = '';
     let coaShut = false;
     if (it.compare) {
-      // Layout guard (visual audit 2026-10-30): on short viewports the COA table is what
-      // pushes the decisive options below the card's clip edge. Default it collapsed there,
-      // keep it collapsed whenever a dissent box is open on this card, and let the operator toggle.
       const coaDefaultShut = innerHeight < 1000;
       coaShut = draftNow ? true : (ui.coaToggled.has(it.id) ? !coaDefaultShut : coaDefaultShut);
-      const prim = ps.primary;
-      compare = `<button class="coa-tog" data-act="coatog" data-item="${it.id}" aria-expanded="${coaShut ? 'false' : 'true'}"><span>${coaShut ? 'Compare courses of action' : 'Hide COA comparison'}</span>${ic(coaShut ? 'down' : 'up', 'xs')}</button><div class="coa" role="group" aria-label="Courses of action">${timeLensHtml(ps)}<div class="hd"></div>${it.compare.cols.map((c) => `<button class="hd" data-act="coa" data-route="${c.route ?? ''}" aria-pressed="${prim === c.route}" ${decide ? '' : 'disabled'}><b>${c.recommended ? '<i class="pick" title="TALON recommends"></i>' : ''}${esc(c.label)}</b><small>${esc(c.sub ?? '')}</small></button>`).join('')}
-        ${it.compare.rows.map((r) => `<div class="rl">${esc(r.label)}</div>${r.values.map((v, i) => `<div class="v${r.best === i ? ' best' : ''}">${esc(v)}</div>`).join('')}`).join('')}</div>`;
-      // The route toggle lives in the COA header; keep the decisive options only.
       opts = opts.filter((x) => !x.toggle);
     }
-    const gate = it.gate ? `<div class="gate"><b>${esc(it.gate.label)}</b>${it.gate.reach ? `<span class="stakes" style="${STAKES_STYLE}">${esc(it.gate.reach)}</span>` : ''}${it.gate.check ? `<span class="check">${ic('check', 'xs')}${esc(it.gate.check)}</span>` : ''}${it.gate.fragility ? `<span class="fragility" title="The plan's own blind spot — what would invalidate it">⚠ Fragile if: ${esc(it.gate.fragility)}</span>` : ''}${(it.gate.owns || it.gate.reqs) ? `<span class="authsplit">${it.gate.owns ? `<span class="auth-pill owned" title="Executed directly under the fire side's own authority">OWNED · ${esc(it.gate.owns)}</span>` : ''}${it.gate.reqs ? `<span class="auth-pill req" title="Unified-command requisition — an external authority (Sheriff / OES) executes this part">REQ → ${esc(it.gate.reqs)}</span>` : ''}</span>` : ''}<span class="lapse">If it lapses: ${esc(it.gate.onExpire ?? 'nothing is sent')}</span></div>` : '';
+    const { compare, gate } = renderGate(it, ps, decide, coaShut);
+    const sprint = sprintGaugeHtml(ui.sit, it);
     const correction = it.kind === 'correction' ? correctionDelta(it) : null;
     const modMeaBtn = it.kind === 'correction' && canDecide() && correction ? `<button class="chip modmea" data-act="modmea" aria-pressed="${ui.modMea}" title="Light both projections on the map: the superseded model (MOD) against the measured cut (MEA)">${ic('timeline', 'xs')}Compare on map · MOD vs MEA</button>` : '';
     const options = draftNow
@@ -741,6 +805,7 @@ export async function mountConsole(app: HTMLElement) {
     return `<article class="card ${crit ? 'critical' : 'needs'}${coaShut ? ' coa-shut' : ''}"${crit ? ' role="alert" aria-live="assertive"' : ' aria-live="polite"'}>
       <div class="meta"><i class="dot ${crit ? 'critical' : 'needs'}"></i><span class="caps"><span class="mono" title="Entered the record at ${fmtT(o.raisedAt)} (scene time)">${fmtT(o.raisedAt)}</span> · ${esc(agent)} · ${it.kind === 'proposal' ? 'Proposal' : 'Needs you'}</span><span class="grow"></span>${o.expiresAt !== null || Number.isFinite(o.closesAt) ? `<span class="countdown${crit ? ' stakes' : ''}"${crit ? ` style="${STAKES_STYLE}"` : ''} data-until="${Number.isFinite(o.closesAt) ? o.closesAt : o.expiresAt}" data-from="${o.raisedAt}" title="Closes at ${fmtT(o.closesAt)} (scene time)"></span>` : ''}</div>
       <h2>${esc(talon.text(it.title, t))}</h2>
+      ${sprint}
       ${dSince.length && Number(o.item.at) > ui.lastDecisionT + 0.01 ? `<div class="since" title="What changed on the incident since you last decided — working-memory anchor">Δ since your last decision (${fmtT(ui.lastDecisionT)}): ${dSince.map((e) => esc(e.title)).join(' · ')}</div>` : ''}
       ${it.body ? `<p>${esc(talon.text(it.body, t))}</p>` : ''}
       ${correction ? `<div class="stakes" style="${STAKES_STYLE}">${esc(correction)}</div>${modMeaBtn}<div class="basis"><span class="prov modeled"${provTitle('modeled')}>mod</span><span>Superseded projection kept on the map (ghosted) — replaced by the FT-02 IR pass <span class="prov measured"${provTitle('measured')}>mea</span></span></div>` : ''}

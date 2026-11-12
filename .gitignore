@@ -9,7 +9,12 @@ skills-lock.json
 mirasim-conversation-*.md
 DIRECTION-*.md
 task-*.html
+.hallmark/
+.commandcode/
+.impeccable/
+.zcode/
 vp-*.png
 artifact-*.zip
+
 
 
