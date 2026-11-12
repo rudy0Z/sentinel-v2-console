@@ -505,6 +505,7 @@ export async function mountConsole(app: HTMLElement) {
     // laptop widths — at ≤1360 both open would squeeze the map between two glass walls
     if (ui.panel && innerWidth <= 1360 && ui.sel) ui.sel = null;
     app.classList.toggle('calm', isCalm(ps));
+    app.classList.toggle('panel-open', ui.panel);
     updateInsets();
   }
   const isPast = () => !ui.review && player.getTime() < ui.liveT - 0.05;
@@ -584,31 +585,32 @@ export async function mountConsole(app: HTMLElement) {
       <div class="grow"></div>
       ${ui.ai?.key ? `<span class="chip working" title="Live model · grounded in the situation, held by the truth guard, never executing">AI · ${esc(ui.ai.model)}</span>` : ''}
       <div class="clock" title="Scene time · wall clock"><span class="live ${mode === 'record' ? 'review' : mode}" ${mode !== 'live' ? `title="Read-only record · the live head is ${fmtT(ui.liveT)} — decisions happen only at live"` : ''}>${mode === 'live' ? 'LIVE' : mode === 'record' ? 'REPLAY' : mode === 'review' ? 'REVIEW' : 'VIEWING'}</span><b>${fmtT(ps.t)}</b><span>${esc(wall)}</span></div>
-      <div class="op" title="Operator on authority"><i class="dot done"></i><b>A. Rao</b><span>Operator on authority</span></div>
+      <div class="op" title="Operator on authority"><i class="dot done"></i><b>A. Rao</b><span>Auth</span></div>
       ${mode === 'past' ? `<button class="btn sm" data-act="golive">${ic('live', 'xs')}Back to live</button>` : ''}
+      <button class="btn sm ghost top-sim" data-act="pop" data-pop="dev" aria-expanded="${ui.pop === 'dev'}" title="Exercise simulator &amp; phase harness (\`)">Sim</button>
       <button class="btn icon ghost" data-act="scrub" aria-pressed="${ui.replay}" aria-label="Incident timeline" title="Incident timeline (scrub, replay)">${ic('timeline')}</button>
       ${mode === 'record' ? '' : `<button class="btn ${ui.review ? 'primary' : 'ghost'}" data-act="review" aria-pressed="${ui.review}" title="After-action review (R)">${ic('review')}<span>${ui.review ? 'Exit review' : 'Review'}</span></button>`}
+      <button class="btn icon ghost" data-act="pop" data-pop="authority" aria-pressed="${ui.pop === 'authority'}" aria-label="What TALON may do" title="Authority · standing orders &amp; command bridge">${ic('shield')}</button>
+      <button class="btn icon ghost" data-act="pop" data-pop="settings" aria-pressed="${ui.pop === 'settings'}" aria-label="Settings" title="Settings · theme &amp; live model">${ic(themeMode() === 'daylight' ? 'sun' : 'gear')}</button>
       <button class="btn icon ghost" data-act="keys" aria-label="Keyboard shortcuts (?)" title="Keyboard shortcuts (?)">${ic('help')}</button>`;
   }
 
-  // ------------------------------------------------------------------ edge rail (One reference): the TALON mascot, agent dots only while active, controls
+  // ------------------------------------------------------------------ edge rail (getone.one minimal obsidian capsule):
+  // 1. Top: TALON dot-matrix orb  2. Middle: dynamic sub-agents (working/needs only)  3. Bottom: ambient voice mic
   function renderRail(ts: TalonState) {
     const mine = ts.open.filter((o) => !o.item.reraise).length;
-    // the derived cut card counts as pending work everywhere the queue is announced
     const cutPending = !ui.cutAcked && engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
     const waiting = mine + (cutPending ? 1 : 0);
-    const active = ts.agents.filter((a) => a.status !== 'idle');
+    const active = ts.agents.filter((a) => a.status === 'working' || a.status === 'needs');
     const orbMood = ui.listening ? 'listening' : ts.mood === 'calm' && active.some((a) => a.status === 'working') ? 'working' : ts.mood;
-    const k = [ts.agents.map((a) => a.status), waiting, ui.panel, ui.pop, ui.listening, ts.budget.used, ui.micMuted];
+    const k = [active.map((a) => `${a.id}:${a.status}:${a.line}`), waiting, ui.panel, ui.pop, ui.listening, ts.budget.used, ui.micMuted];
     if (!changed('rail', k)) return;
     $('#rail').innerHTML = `
+      <button class="rbtn face${waiting ? ' attn' : ''}" data-act="panel" aria-pressed="${ui.panel}" aria-label="TALON chat (T)" data-tip="TALON|thread · log · review (T)">${mascot(orbMood)}${waiting ? `<span class="badge">${waiting}</span>` : ''}${!ui.panel ? `<span class="pips" aria-hidden="true">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>
       ${active.length ? `<button class="statuspill" data-act="pop" data-pop="agents" aria-haspopup="menu" aria-expanded="${ui.pop === 'agents'}" aria-label="TALON agents — ${waiting ? `${waiting} need${waiting > 1 ? '' : 's'} you` : 'working'}">
         ${active.map((a) => `<span class="adot" data-tip="${esc(a.name)} · ${a.status === 'needs' ? 'needs you' : a.status}|${esc(a.line)}"><i class="dot ${a.status}"></i></span>`).join('')}
       </button>` : ''}
-      <button class="rbtn face${waiting ? ' attn' : ''}" data-act="panel" aria-pressed="${ui.panel}" aria-label="TALON chat (T)" data-tip="TALON|thread · log · review (T)">${mascot(orbMood)}${waiting ? `<span class="badge">${waiting}</span>` : ''}<span class="pips" aria-hidden="true">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</span></button>
-      <button class="rbtn mic${ui.micMuted && !ui.listening ? ' muted' : ''}" data-act="mic" aria-pressed="${ui.listening}" aria-label="${ui.micMuted ? 'Mic muted — click to put TALON on the net' : ui.listening ? 'Transmitting — TALON ducked' : 'TALON on the net — click to mute, V to transmit'}" data-tip="${ui.listening ? 'Transmitting|TALON ducked' : ui.micMuted ? 'Mic muted|[M] or click to un-mute' : 'On the net|click to mute · V to transmit'}">${ic('mic')}</button>
-      <button class="rbtn" data-act="pop" data-pop="authority" aria-pressed="${ui.pop === 'authority'}" aria-label="What TALON may do" data-tip="Authority|what TALON may do alone">${ic('shield')}</button>
-      <button class="rbtn" data-act="pop" data-pop="settings" aria-pressed="${ui.pop === 'settings'}" aria-label="Settings" data-tip="Settings · live model">${ic('gear')}</button>`;
+      <button class="rbtn mic${ui.micMuted && !ui.listening ? ' muted' : ''}" data-act="mic" aria-pressed="${ui.listening}" aria-label="${ui.micMuted ? 'Mic muted — click to put TALON on the net' : ui.listening ? 'Transmitting — TALON ducked' : 'TALON on the net — click to mute, V to transmit'}" data-tip="${ui.listening ? 'Transmitting|TALON ducked' : ui.micMuted ? 'Mic muted|[M] or click to un-mute' : 'On the net|click to mute · V to transmit'}">${ic('mic')}</button>`;
   }
 
   // ------------------------------------------------------------------ TALON chat (the persistent right dock — the map's inset follows it)
@@ -781,13 +783,16 @@ export async function mountConsole(app: HTMLElement) {
   function renderNow(ps: PlayerState, ts: TalonState) {
     const mine = ts.open.filter((o) => !o.item.reraise);
     const routed = ts.open.filter((o) => o.item.reraise);
+    const cutPending = !ui.cutAcked && engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
     const feed = ts.feed.filter((e) => !(e.kind === 'ask' || e.kind === 'proposal') || !ts.open.some((o) => o.item.id === e.itemId));
-    const k = ['now', mine.map((o) => o.item.id), routed.map((o) => o.item.id), feed.map((e) => e.id), ps.primary, canDecide(), ts.agents.map((a) => a.status + a.line), ts.handled, Math.floor(ps.t * 2), ui.modMea];
+    const k = ['now', mine.map((o) => o.item.id), routed.map((o) => o.item.id), cutPending, feed.map((e) => e.id), ps.primary, canDecide(), ts.agents.map((a) => a.status + a.line), ts.handled, Math.floor(ps.t * 2), ui.modMea];
     if (!changed('now', k)) return;
     const body = $('#pbody');
     let html = '';
-    if (!mine.length && !routed.length) {
+    if (!mine.length && !routed.length && !cutPending) {
       html += `<div class="quiet">${mascot('calm')}<div><b>Nothing needs you.</b>${ts.handled ? `${ts.handled} thing${ts.handled > 1 ? 's' : ''} handled under standing orders since your last decision.` : 'TALON is watching the sensors and will ask when it matters.'}</div></div>`;
+    } else if (!mine.length && !routed.length && cutPending) {
+      html += `<div class="quiet" style="border-style:solid;border-color:color-mix(in srgb, var(--needs) 45%, var(--border))"><i class="dot critical"></i><div><b>Route A cut alert open on map.</b>Review and acknowledge the primary egress status card.</div></div>`;
     }
     html += routed.map((o) => reraiseCard(o, ts)).join('');
     const working = ts.agents.filter((a) => a.status === 'working');
@@ -1240,6 +1245,7 @@ export async function mountConsole(app: HTMLElement) {
   function renderTimeline(ps: PlayerState) {
     const vis = timelineVisible();
     ($('#timeline') as HTMLElement).hidden = !vis;
+    app.classList.toggle('tl-open', vis);
     // Exercise controls live in the replay surface and the dev menu — never on the live product surface.
     if (vis && changed('ex', [ui.playing, ui.speed, ui.autopilot, ui.hold?.id, ui.review])) {
       $('#exercise').innerHTML = `<button class="btn icon" data-act="play" aria-pressed="${ui.playing}" aria-label="${ui.playing ? 'Pause' : 'Run'} the exercise clock (Space)" title="Exercise clock (Space)">${ic(ui.playing ? 'pause' : 'play')}</button>
