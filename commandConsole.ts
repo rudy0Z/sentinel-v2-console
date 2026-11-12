@@ -756,9 +756,10 @@ export async function mountConsole(app: HTMLElement) {
         const fill = rec ? '0.82' : '0.44';
         const bigLabel = isEvac ? 'to clear' : (rows[0]?.label.toLowerCase() ?? '');
         const buffText = isEvac ? (rec ? '+17M BUFF' : '+0M TIGHT') : (rec ? 'RECOMMENDED' : 'ALTERNATE');
-        const subLeft = isEvac ? `${r1}${rec ? ' · Low smoke' : ' · Flank'}` : r1;
+        const subLeft = r1;
+        const shortSub = c.sub ? c.sub.replace(/^All south to\s+/i, '').replace(/^Upper canyon\s+/i, '') : '';
         return `<button type="button" class="coa-tile hd${rec ? ' rec' : ''}" data-act="coa" data-route="${c.route ?? ''}" aria-pressed="${prim === c.route}" ${decide ? '' : 'disabled'}>
-          <div class="coa-top"><b>${rec ? '<i class="pick" title="TALON recommends"></i>' : ''}${esc(c.label)}${c.sub ? ` · ${esc(c.sub)}` : ''}</b><span class="coa-badge ${rec ? 'best' : 'alt'}">${rec ? 'BEST' : 'ALT'}</span></div>
+          <div class="coa-top"><b>${rec ? '<i class="pick" title="TALON recommends"></i>' : ''}${esc(c.label)}${shortSub ? ` · ${esc(shortSub)}` : ''}</b><span class="coa-badge ${rec ? 'best' : 'alt'}">${rec ? 'BEST' : 'ALT'}</span></div>
           <div class="coa-big">${esc(r0)} <small>${esc(bigLabel)}</small></div>
           <div class="vbar-track" aria-hidden="true"><div class="vbar-fill${rec ? '' : ' alt'}" style="--fill:${fill}"></div></div>
           <div class="coa-sub"><span>${esc(subLeft)}</span><span class="coa-buff ${rec ? 'ok' : ''}">${esc(buffText)}</span></div>
@@ -776,7 +777,7 @@ export async function mountConsole(app: HTMLElement) {
       const mandFr = Math.max(18, Math.min(82, Math.round((mand / Math.max(1, tot)) * 100)));
       const warnFr = 100 - mandFr;
       exposureHtml = `<div class="exposure-strip" role="group" aria-label="Household exposure: ${mand} Mandatory, ${warn} Warning">
-        <div class="exp-head"><span><b>${tot}</b> Households in Envelope</span><span class="exp-meta">${mand} Mandatory | ${warn} Warning</span></div>
+        <div class="exp-head"><span><b>${tot}</b> Households</span><span class="exp-meta">${mand} Mandatory | ${warn} Warning</span></div>
         <div class="exp-segbar" style="--exp-a:${mandFr}fr;--exp-b:${warnFr}fr" aria-hidden="true"><i class="mand"></i><i class="warn"></i></div>
         <div class="exp-leg"><span><i class="exp-sw mand" aria-hidden="true"></i>${mand} Mandatory</span><span><i class="exp-sw warn" aria-hidden="true"></i>${warn} Warning</span></div>
       </div>`;
@@ -1540,7 +1541,7 @@ export async function mountConsole(app: HTMLElement) {
         return segSpark(ps);
       case 'situation': {
         const cut = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
-        return `<span class="segviz route ${cut ? 'cut' : ps.gate?.open ? 'gate' : 'ok'}" aria-hidden="true"><i></i><i></i><i></i></span>`;
+        return `<span class="segviz route ${cut ? 'is-cut' : ps.gate?.open ? 'is-gate' : 'is-ok'}" aria-hidden="true"><i></i><i></i><i></i></span>`;
       }
       case 'resources': {
         const bats = ps.units.filter((u) => u.kind === 'drone' && typeof u.info.battery === 'number').map((u) => u.info.battery as number);
@@ -3162,10 +3163,10 @@ function growthChart(g: GrowthSeries, ps: PlayerState): string {
   const swX = g.switchAt !== null && g.switchAt >= g.t[0] && g.switchAt <= end ? x(g.switchAt) : null;
   const flag = known && swX !== null ? `<line class="evflag" x1="${swX.toFixed(1)}" x2="${swX.toFixed(1)}" y1="${T}" y2="${H - B}"/><text class="evflag-lbl" x="${(swX + (swX > W - 44 ? -3 : 3)).toFixed(1)}" y="${T + 8}" text-anchor="${swX > W - 44 ? 'end' : 'start'}">SPOT-1</text>` : '';
   const legend = known && g.b ? `<div class="clegend"><span><i style="background:var(--viz-1)"></i>Projection now</span><span><i style="background:var(--viz-2)"></i>Earlier projection</span></div>` : `<div class="clegend"><span><i style="background:var(--viz-1)"></i>Burned area · projected after now (dashed)</span></div>`;
-  return `<div style="display:grid;grid-template-rows:auto 1fr;height:100%;gap:4px"><div style="display:flex;align-items:baseline;gap:8px"><b class="num" style="font-size:var(--fs-heading)">${fmtN(nowV)} ac</b><span style="color:var(--text-3);font-size:var(--fs-micro)">at ${fmtT(ps.t)}</span><span class="grow"></span>${legend}</div>
+  return `<div style="display:grid;grid-template-rows:auto 1fr;height:calc(100% - 22px);gap:4px"><div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap"><b class="num" style="font-size:var(--fs-heading)">${fmtN(nowV)} ac</b><span style="color:var(--text-3);font-size:var(--fs-micro)">at ${fmtT(ps.t)}</span><span class="grow"></span>${legend}</div>
     <svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Burned area over time, ${fmtN(nowV)} acres now">
       ${ticks.map((v) => `<line class="grid" x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 4}" y="${y(v) + 3}" text-anchor="end">${v}</text>`).join('')}
-      ${tT.map((t) => `<text class="axis" x="${x(t)}" y="${H - 3}" text-anchor="middle">${fmtT(t)}</text>`).join('')}
+      ${tT.map((t, idx) => `<text class="axis" x="${x(t)}" y="${H - 3}" text-anchor="${idx === tT.length - 1 ? 'end' : 'middle'}">${fmtT(t)}</text>`).join('')}
       <path class="s1f" d="${area}"/>
       ${known && g.b ? `<path class="s2" d="${path(g.a, g.switchAt ?? g.t[0], end)}"/>` : ''}
       ${band}
