@@ -22,6 +22,8 @@
     "scenarioPlayer.ts",
     "talon.ts",
     "talonAgent.ts",
+    "phase5Study.ts",
+    "phase5StudyViews.ts",
     "commandConsole.ts"
   ]
 }

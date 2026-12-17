@@ -429,6 +429,23 @@ export class ScenarioPlayer {
     return true;
   }
 
+  /** Record or replace an explicit external/study fact marker at a scene timestamp (never auto-executes operator gates). */
+  setStudyFact(item: string, at: number, option = 'yes', by: Actor = 'supervisor'): void {
+    this.overrides = this.overrides.filter((d) => !(d.kind === 'answer' && d.item === item));
+    this.overrides.push({ at, kind: 'answer', item, option, by });
+    this.ctxCache = null;
+    this.changed(0);
+  }
+
+  clearStudyFact(item: string): void {
+    const before = this.overrides.length;
+    this.overrides = this.overrides.filter((d) => !(d.kind === 'answer' && d.item === item));
+    if (this.overrides.length !== before) {
+      this.ctxCache = null;
+      this.changed(0);
+    }
+  }
+
   /**
    * A shell board at time t: keyframes in time order, each merged over the previous one
    * (objects by key, arrays of objects with an `id` by id), so a keyframe can carry only

@@ -18,6 +18,8 @@ import { createTerrainEngine, loadWorldData, GeoProjection } from './terrainEngi
 import { createScenarioPlayer } from './scenarioPlayer.js';
 import { createTalon, fmtDur, fmtT, layerPoint } from './talon.js';
 import { createTalonAgent } from './talonAgent.js';
+import { StudySession, fmtStudyMinSec } from './phase5Study.js';
+import { STUDY_CATALOG, renderStudyActivityHtml, renderStudyCardsHtml, renderStudyRolePopHtml, renderStudyUrgentStripHtml, studyMilestoneKey } from './phase5StudyViews.js';
 // ============================================================================
 // Small DOM helpers
 // ============================================================================
@@ -370,7 +372,207 @@ export async function mountConsole(app) {
         min: new Set(),
         ai: store.get('ai', null),
         aiProvider: 'openai',
+        study: null,
+        studyActivityOpen: false,
+        studyTimer: 0,
     };
+    let mountingStudy = false;
+    function stopStudyTimer() {
+        if (ui.studyTimer) {
+            window.clearInterval(ui.studyTimer);
+            ui.studyTimer = 0;
+        }
+    }
+    function updateStudyClocksInPlace() {
+        const st = ui.study;
+        if (!st)
+            return;
+        const liveStr = fmtStudyMinSec(st.state.studyT);
+        const wallSec = Math.max(0, Math.round((Date.now() - st.state.wallBootMs) / 1000));
+        const wallStr = `${String(Math.floor(wallSec / 60)).padStart(2, '0')}:${String(wallSec % 60).padStart(2, '0')}`;
+        const topStr = fmtStudyMinSec(st.state.inReviewContext ? st.state.savedReview.playheadT : st.state.studyT);
+        app.querySelectorAll('[data-study-clock="live"]').forEach((el) => { if (el.textContent !== liveStr)
+            el.textContent = liveStr; });
+        app.querySelectorAll('[data-study-clock="wall"]').forEach((el) => { if (el.textContent !== wallStr)
+            el.textContent = wallStr; });
+        app.querySelectorAll('[data-study-clock="topbar"]').forEach((el) => { if (el.textContent !== topStr)
+            el.textContent = topStr; });
+    }
+    function startStudyBgClock() {
+        stopStudyTimer();
+        ui.studyTimer = window.setInterval(() => {
+            const st = ui.study;
+            if (!st)
+                return stopStudyTimer();
+            if (st.state.checkpoint === 'opening') {
+                const prevMs = studyMilestoneKey(st);
+                st.syncAtTime(Number((st.state.studyT + 1 / 60).toFixed(4)), {
+                    duringVoiceTx: ui.listening,
+                    soundEnabled: ui.sound,
+                    reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+                });
+                if (!st.state.inReviewContext && Math.abs(player.getTime() - st.state.studyT) > 0.015) {
+                    player.setTime(st.state.studyT, { fadeMs: 250 });
+                    ui.liveT = Math.max(ui.liveT, st.state.studyT);
+                }
+                updateStudyClocksInPlace();
+                if (studyMilestoneKey(st) !== prevMs)
+                    schedule();
+            }
+        }, 1000);
+    }
+    async function mountStudy(opts = {}) {
+        stopStudyTimer();
+        const checkpoint = opts.checkpoint ?? 'opening';
+        const variant = opts.variant ?? 'pending';
+        const dispatchMode = opts.dispatchMode ?? 'linked';
+        const st = new StudySession({
+            runId: `study-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            checkpoint,
+            variant,
+            dispatchMode,
+            wallNow: Date.now(),
+            onChange: () => {
+                keys.delete('cards');
+                keys.delete('ustrip');
+                keys.delete('rail');
+                keys.delete('now');
+                keys.delete('deck');
+                render();
+            },
+        });
+        mountingStudy = true;
+        try {
+            if (checkpoint === 'opening' && !opts.skipReview) {
+                await mount('falsepos');
+                ui.study = st;
+                ui.studyActivityOpen = false;
+                ui.recordMode = true;
+                ui.review = true;
+                ui.panel = true;
+                ui.tab = 'now';
+                ui.sel = { kind: 'layer', id: 'burn-plot' };
+                player.setTime(6.0);
+                ui.liveT = 6.0;
+                ui.lastSeen = 6.0;
+                st.syncAtTime(0.05);
+                startStudyBgClock();
+            }
+            else {
+                await mount('study-90s');
+                ui.study = st;
+                ui.studyActivityOpen = false;
+                ui.recordMode = false;
+                ui.review = false;
+                ui.panel = true;
+                ui.tab = 'now';
+                if (checkpoint === 'forecast-a' || checkpoint === 'forecast-ab' || checkpoint === 'forecast-b' || checkpoint === 'forecast-none') {
+                    player.setStudyFact('study_ft02_spot_evidence', 89);
+                    if (checkpoint === 'forecast-b')
+                        player.setActiveRoute('route-b');
+                    player.setTime(89.0);
+                    ui.liveT = 89.0;
+                    st.syncAtTime(89.0);
+                }
+                else if (checkpoint === 'no-ft02') {
+                    player.setTime(89.0);
+                    ui.liveT = 89.0;
+                    st.syncAtTime(89.0);
+                }
+                else if (checkpoint === 'collision-6m30') {
+                    player.setTime(6.5);
+                    ui.liveT = 6.5;
+                    st.syncAtTime(6.5);
+                }
+                else {
+                    st.state.inReviewContext = false;
+                    player.setTime(0.05);
+                    ui.liveT = 0.05;
+                    st.syncAtTime(0.05);
+                    startStudyBgClock();
+                }
+            }
+            window.__sentinelStudy = st;
+            keys.clear();
+            schedule();
+        }
+        finally {
+            mountingStudy = false;
+        }
+    }
+    async function viewLiveFromStudy() {
+        const st = ui.study;
+        if (!st)
+            return;
+        const ta = document.getElementById('studyPrivateNote');
+        if (ta)
+            st.saveReviewDraft(ta.value, ta.selectionStart ?? ta.value.length, ta.selectionEnd ?? ta.value.length, document.activeElement === ta, player.getTime());
+        const cam = engine.getView();
+        st.state.savedReview.camera = { target: [cam.target[0], cam.target[1]], range: cam.range, pitch: cam.pitch, bearing: cam.bearing };
+        st.state.savedReview.inspectorOpen = !!ui.sel;
+        st.state.savedReview.drawerOpen = ui.deckPanel;
+        const liveT = Math.max(0.05, st.state.studyT);
+        mountingStudy = true;
+        try {
+            await mount('study-90s');
+            ui.study = st;
+            ui.recordMode = false;
+            ui.review = false;
+            ui.panel = true;
+            ui.tab = 'now';
+            st.enterLiveFromReview(Date.now(), liveT);
+            if (st.state.missions.some((m) => m.assetId === 'FT-02' && (m.status === 'enroute' || m.status === 'usable-frame'))) {
+                player.setStudyFact('study_ft02_airborne', liveT);
+            }
+            player.setTime(liveT);
+            ui.liveT = liveT;
+            ui.lastSeen = liveT;
+            startStudyBgClock();
+            keys.clear();
+            schedule();
+        }
+        finally {
+            mountingStudy = false;
+        }
+    }
+    async function returnToReviewFromStudy() {
+        const st = ui.study;
+        if (!st)
+            return;
+        const cmdEl = $('#cmd');
+        if (cmdEl)
+            ui.cmdDrafts.set(cmdDraftKey(), cmdEl.value);
+        mountingStudy = true;
+        try {
+            await mount(st.state.savedReview.sitId || 'falsepos');
+            ui.study = st;
+            const saved = st.returnToReview();
+            ui.recordMode = true;
+            ui.review = true;
+            ui.panel = true;
+            ui.tab = 'now';
+            player.setTime(saved.playheadT);
+            ui.liveT = saved.playheadT;
+            if (saved.inspectorOpen)
+                ui.sel = { kind: 'layer', id: 'burn-plot' };
+            if (saved.drawerOpen)
+                ui.deckPanel = saved.drawerOpen;
+            if (saved.camera)
+                engine.flyTo({ ...saved.camera, durationMs: 0 });
+            startStudyBgClock();
+            keys.clear();
+            render();
+            const restoredTa = document.getElementById('studyPrivateNote');
+            if (restoredTa) {
+                restoredTa.value = saved.privateNote;
+                restoredTa.focus({ preventScroll: true });
+                restoredTa.setSelectionRange(Math.min(saved.caretStart, restoredTa.value.length), Math.min(saved.caretEnd, restoredTa.value.length));
+            }
+        }
+        finally {
+            mountingStudy = false;
+        }
+    }
     const draftKey = (itemId, optionId, runId = ui.runId, sitId = ui.sit) => `${runId}|${sitId}|${itemId}|${optionId}`;
     const cmdDraftKey = (runId = ui.runId, sitId = ui.sit) => `${runId}|${sitId}`;
     const takSyncKey = (id, ver = player?.getState()?.planVersion ?? 0, runId = ui.runId, sitId = ui.sit) => `${runId}|${sitId}|${id}|v${ver}`;
@@ -404,6 +606,11 @@ export async function mountConsole(app) {
         return cache.get(id);
     }
     async function mount(id, phaseParam) {
+        if (!mountingStudy) {
+            ui.study = null;
+            ui.studyActivityOpen = false;
+            stopStudyTimer();
+        }
         abortAllAiRequests();
         if (rec) {
             try {
@@ -817,28 +1024,38 @@ export async function mountConsole(app) {
         // (e.g. an air attack inbound with a lower UAS floor) and the pill says so in amber.
         // Nothing is rendered that the data does not state.
         const tfr = sit.meta.tfr;
-        const k = [ui.sit, inc?.value, inc?.level, ps.phase.id, gateOpen, Math.floor(ps.gate?.expires ?? 0), wall, mode, ui.pop, mine, ui.panel, ui.replay, ui.listening, ui.ai?.model ?? '', tfr?.label ?? '', ui.recordMode ? 'rec' : '', ui.bookmark ? `bm${fmtT(ui.bookmark.t)}` : '', drift];
-        if (!changed('top', k))
+        const k = [ui.sit, inc?.value, inc?.level, ps.phase.id, gateOpen, Math.floor(ps.gate?.expires ?? 0), wall, mode, ui.pop, mine, ui.panel, ui.replay, ui.listening, ui.ai?.model ?? '', tfr?.label ?? '', ui.recordMode ? 'rec' : '', ui.bookmark ? `bm${fmtT(ui.bookmark.t)}` : '', drift, ui.study?.state.checkpoint ?? '', ui.study?.state.inReviewContext ? 1 : 0];
+        if (!changed('top', k)) {
+            if (ui.study)
+                updateStudyClocksInPlace();
             return;
-        const s = SITUATIONS.find((x) => x.id === ui.sit);
+        }
+        const s = SITUATIONS.find((x) => x.id === ui.sit) ?? { id: ui.sit, sid: 'P5-STUDY', name: 'Trancas 90s Study', sub: 'Simulated coordination study' };
         $('#topbar').innerHTML = `
       <div class="brand">${BRAND}<span>SENTINEL</span></div><div class="vsep"></div>
-      <button class="sitbtn" data-act="pop" data-pop="sit" aria-haspopup="menu" aria-expanded="${ui.pop === 'sit'}" title="Incidents"><span><b>${esc(sit.meta.title)} · ${esc(s.name)}</b><small>${esc(s.sid)} · ${esc(sit.meta.coords ?? '')} · Training exercise</small></span>${ic('down', 'sm')}</button>
+      <button class="sitbtn" data-act="pop" data-pop="sit" aria-haspopup="menu" aria-expanded="${ui.pop === 'sit'}" title="Incidents"><span><b>${esc(sit.meta.title)} · ${esc(s.name)}</b><small>${esc(s.sid)} · ${esc(sit.meta.coords ?? '')} · ${ui.study ? 'Phase 5 Study (Sim)' : 'Training exercise'}</small></span>${ic('down', 'sm')}</button>
       <button class="posture ${inc?.level ?? 'ok'}" data-act="pop" data-pop="arc" aria-haspopup="dialog" aria-expanded="${ui.pop === 'arc'}" title="Incident journey — what happened, what is pending. The operator follows the incident, not the process.">
         <i class="dot"></i><b>${esc(ps.phase.name)}</b>${drift ? '<span class="gatechip drift" title="Measured spread outran the model — the FT-02 IR pass found the cut early. The draft amendment addresses it.">PLAN DRIFT</span>' : ''}
       </button>
 
-      ${ui.recordMode
-            ? `<button class="btn sm primary" data-act="return-live" title="P0 breakout live — the S-05 Encinal Canyon incident needs you">${ui.bookmark ? 'Back to S-05 live' : 'Open live incident'}${ic('live', 'xs')}</button>`
-            : ui.bookmark
-                ? `<button class="chip bmchip" data-act="resume-record" title="Resume the bookmarked S-04 record review — the live incident stays put">${ic('timeline', 'xs')}${esc(ui.bookmark.label)} · ${fmtT(ui.bookmark.t)}</button>`
-                : ''}
+      ${ui.study
+            ? (ui.study.state.inReviewContext
+                ? `<button class="btn sm primary" data-act="study-view-live">View live (<span data-study-clock="live">${fmtStudyMinSec(ui.study.state.studyT)}</span>)${ic('live', 'xs')}</button>`
+                : ui.study.state.checkpoint === 'opening'
+                    ? `<button class="chip bmchip" data-act="study-return-review">${ic('timeline', 'xs')}AU-2214 Review · ${fmtStudyMinSec(ui.study.state.savedReview.playheadT)}</button>`
+                    : '')
+            : ui.recordMode
+                ? `<button class="btn sm primary" data-act="return-live" title="P0 breakout live — the S-05 Encinal Canyon incident needs you">${ui.bookmark ? 'Back to S-05 live' : 'Open live incident'}${ic('live', 'xs')}</button>`
+                : ui.bookmark
+                    ? `<button class="chip bmchip" data-act="resume-record" title="Resume the bookmarked S-04 record review — the live incident stays put">${ic('timeline', 'xs')}${esc(ui.bookmark.label)} · ${fmtT(ui.bookmark.t)}</button>`
+                    : ''}
       <div class="grow"></div>
+      ${ui.study ? `<button class="btn ghost sm" data-act="pop" data-pop="study-role" title="Inspect Coordinator assignment, permissions & handoff">Coord · Canyon Watch</button>` : ''}
       ${tfr ? `<button class="btn ghost sm" data-act="pop" data-pop="authority" title="${esc(tfr.label)}">Airspace restriction</button>` : ''}
       ${ui.ai?.key ? `<span class="chip working" title="Live model · grounded in the situation, held by the truth guard, never executing">AI · ${esc(ui.ai.model)}</span>` : ''}
-      <div class="clock" title="Scene time · wall clock"><span class="live ${mode === 'record' ? 'review' : mode}" ${mode !== 'live' ? `title="Read-only record · the live head is ${fmtT(ui.liveT)} — decisions happen only at live"` : ''}>${mode === 'live' ? 'LIVE' : mode === 'record' ? 'REPLAY' : mode === 'review' ? 'REVIEW' : 'VIEWING'}</span><b>${fmtT(ps.t)}</b><span class="clock-wall">${esc(wall)}</span></div>
-      <div class="op" title="Operator on authority"><i class="dot done"></i><b>A. Rao</b><span>Auth</span></div>
-      ${mode === 'past' ? `<button class="btn sm" data-act="golive">${ic('live', 'xs')}Back to live</button>` : mode === 'review' ? `<button class="btn sm" data-act="review" title="Exit after-action review (R)">Exit review (R)</button>` : ''}
+      <div class="clock" title="Scene time · wall clock"><span class="live ${mode === 'record' ? 'review' : mode}" ${mode !== 'live' ? `title="Read-only record · the live head is ${fmtT(ui.liveT)} — decisions happen only at live"` : ''}>${mode === 'live' ? 'LIVE' : mode === 'record' ? 'REPLAY' : mode === 'review' ? 'REVIEW' : 'VIEWING'}</span><b ${ui.study ? 'data-study-clock="topbar"' : ''}>${ui.study ? fmtStudyMinSec(ui.study.state.inReviewContext ? ui.study.state.savedReview.playheadT : ui.study.state.studyT) : fmtT(ps.t)}</b><span class="clock-wall">${esc(wall)}</span></div>
+      <div class="op" title="${ui.study ? esc(ui.study.state.assignment.seatLabel) : 'Operator on authority'}"><i class="dot done"></i><b>A. Rao</b><span>${ui.study ? 'Coord' : 'Auth'}</span></div>
+      ${mode === 'past' ? `<button class="btn sm" data-act="golive">${ic('live', 'xs')}Back to live</button>` : (mode === 'review' && !ui.study) ? `<button class="btn sm" data-act="review" title="Exit after-action review (R)">Exit review (R)</button>` : ''}
       <button class="btn ghost" data-act="pop" data-pop="watch" aria-expanded="${ui.pop === 'watch'}">Watch menu ${ic('down', 'sm')}</button>`;
     }
     // ------------------------------------------------------------------ edge rail (getone.one minimal obsidian capsule):
@@ -880,19 +1097,25 @@ export async function mountConsole(app) {
     function renderRail(ts) {
         const mine = ts.open.filter((o) => !o.item.reraise).length;
         const cutPending = cutHazardState(player.getState(), ts).pending;
-        const waiting = mine + (cutPending ? 1 : 0);
+        const waiting = ui.study ? ui.study.personalBadgeCount() : mine + (cutPending ? 1 : 0);
         const active = ts.agents.filter((a) => a.status === 'working' || a.status === 'needs');
         const orbMood = ui.listening ? 'listening' : ts.mood === 'calm' && active.some((a) => a.status === 'working') ? 'working' : ts.mood;
-        const k = [active.map((a) => `${a.id}:${a.status}:${a.line}`), waiting, ui.panel, ui.pop, orbMood, ui.listening, ts.budget.used, ui.micMuted];
+        const actKey = ui.study ? ui.study.state.activity.map((a) => `${a.specialist}:${a.status}:${a.task}`).join('|') : '';
+        const k = [active.map((a) => `${a.id}:${a.status}:${a.line}`), waiting, ui.panel, ui.pop, orbMood, ui.listening, ts.budget.used, ui.micMuted, actKey, ui.study?.state.talonOffline ?? false];
         if (!changed('rail', k))
             return;
         const rail = $('#rail');
         const focused = rail.contains(document.activeElement) ? document.activeElement.dataset.act : undefined;
-        rail.innerHTML = `
-      <button class="rbtn face${waiting ? ' attn' : ''}" data-act="panel" aria-pressed="${ui.panel}" aria-expanded="${ui.panel}" aria-controls="panel" aria-label="TALON chat (T)" data-tip="TALON|thread · log · review (T)">${mascot(orbMood)}${waiting ? `<span class="badge">${waiting}</span>` : ''}${!ui.panel ? `<span class="pips" aria-hidden="true">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>
-      ${active.length ? `<button class="statuspill" data-act="pop" data-pop="agents" aria-haspopup="menu" aria-expanded="${ui.pop === 'agents'}" aria-label="TALON agents — ${waiting ? `${waiting} need${waiting > 1 ? '' : 's'} you` : 'working'}">
+        const studyDots = ui.study
+            ? `<button class="statuspill study-activity-dots" data-act="study-open-activity" aria-expanded="${ui.studyActivityOpen}" aria-label="TALON activity (5 capabilities) — ${waiting} personal obligations" title="Inspect TALON Activity (Recon, Spread, Egress, Dispatch, Notify)">
+          ${ui.study.state.activity.map((a) => `<span class="adot" data-tip="${esc(a.label)} · ${esc(a.status)}|${esc(a.task)}"><i class="dot ${a.status === 'working' ? 'working' : a.status === 'waiting-human' ? 'needs' : a.status === 'blocked' ? 'blocked' : a.status === 'done' ? 'done' : 'quiet'}"></i></span>`).join('')}
+        </button>`
+            : (active.length ? `<button class="statuspill" data-act="pop" data-pop="agents" aria-haspopup="menu" aria-expanded="${ui.pop === 'agents'}" aria-label="TALON agents — ${waiting ? `${waiting} need${waiting > 1 ? '' : 's'} you` : 'working'}">
         ${active.map((a) => `<span class="adot" data-tip="${esc(a.name)} · ${a.status === 'needs' ? 'needs you' : a.status}|${esc(a.line)}"><i class="dot ${a.status}"></i></span>`).join('')}
-      </button>` : ''}
+      </button>` : '');
+        rail.innerHTML = `
+      <button class="rbtn face${waiting ? ' attn' : ''}" data-act="panel" aria-pressed="${ui.panel}" aria-expanded="${ui.panel}" aria-controls="panel" aria-label="TALON chat (T)${waiting ? ` — ${waiting} unresolved personal obligations` : ''}" data-tip="TALON|thread · log · review (T)">${mascot(orbMood)}${waiting ? `<span class="badge">${waiting}</span>` : ''}${!ui.panel && !ui.study ? `<span class="pips" aria-hidden="true">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>
+      ${studyDots}
       <button class="rbtn mic${ui.micMuted && !ui.listening ? ' muted' : ''}" data-act="mic" aria-pressed="${ui.listening}" aria-label="${ui.micMuted ? 'Mic muted — click to put TALON on the net' : ui.listening ? 'Transmitting — TALON ducked' : 'TALON on the net — click to mute, V to transmit'}" data-tip="${ui.listening ? 'Transmitting|TALON ducked' : ui.micMuted ? 'Mic muted|[M] or click to un-mute' : 'On the net|click to mute · V to transmit'}">${ic('mic')}</button>`;
         if (focused)
             (rail.querySelector(`[data-act="${focused}"]`) ?? rail.querySelector('.face'))?.focus({ preventScroll: true });
@@ -962,6 +1185,19 @@ export async function mountConsole(app) {
         const strip = $('#urgentStrip');
         if (!strip)
             return;
+        if (ui.study) {
+            const activeEditingOrTx = ui.listening || !!document.activeElement?.closest('#cmd, #studyPrivateNote, #studyCollisionNote, #dissentText');
+            const msKey = studyMilestoneKey(ui.study);
+            const badge = ui.study.personalBadgeCount();
+            if (!changed('ustrip', [ui.panel, msKey, badge, activeEditingOrTx ? 1 : 0])) {
+                updateStudyClocksInPlace();
+                return;
+            }
+            const studyHtml = renderStudyUrgentStripHtml(ui.study, activeEditingOrTx);
+            strip.hidden = !ui.panel || !studyHtml;
+            strip.innerHTML = ui.panel ? studyHtml : '';
+            return;
+        }
         const focus = focusItem(mine);
         const unifiedOpen = ui.panel && !isWideSplit();
         const preemptDeferred = !!(focus && mine[0] && mine[0].item.id !== focus.item.id && (mine[0].item.level === 'interrupt' || mine[0].raisedAt > focus.raisedAt));
@@ -1230,6 +1466,15 @@ export async function mountConsole(app) {
         return `<div class="entry${lvl}${tab}"><time>${fmtT(e.t)}</time><div><div class="who"><b>${who}</b>${e.kind === 'expired' ? '<span class="chip needs" style="height:18px">lapsed</span>' : ''}${decided}</div>${e.kind === 'correction' ? `<div class="title">${esc(e.title)}</div><button class="chip modmea" data-act="modmea" aria-pressed="${ui.modMea}" title="Light both projections on the map: the superseded model (MOD) against the measured cut (MEA)">${ic('timeline', 'xs')}Compare on map · MOD vs MEA</button>` : e.evidence?.length ? `<button class="title linkish" data-act="evfocus" data-ev="e:${e.id}" title="Show on the map — the map is the reply">${esc(e.title)}</button>` : `<div class="title">${esc(e.title)}</div>`}${rev}${e.body && e.kind !== 'answer' ? `<div class="body">${esc(e.body)}</div>` : e.kind === 'answer' && e.body ? `<div class="body">${esc(e.body)}</div>` : ''}${e.bullets ? `<ul>${e.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}${auth || e.evidence?.length ? `<div class="foot">${auth}${evChips(e.evidence, `e:${e.id}`)}</div>` : ''}</div></div>`;
     }
     function renderNow(ps, ts) {
+        if (ui.study && ui.studyActivityOpen) {
+            const actK = ['study-act', ui.study.state.activity.map((a) => `${a.specialist}:${a.status}:${a.task}`).join('|'), ui.study.state.omittedCues.length];
+            if (!changed('now', actK))
+                return;
+            const body = $('#pbody');
+            body.innerHTML = renderStudyActivityHtml(ui.study);
+            body.scrollTop = 0;
+            return;
+        }
         const mine = ts.open.filter((o) => !o.item.reraise);
         const routed = ts.open.filter((o) => o.item.reraise);
         const cutPending = cutHazardState(ps, ts).pending;
@@ -1532,6 +1777,40 @@ export async function mountConsole(app) {
         hudUpdate();
     }
     function renderCards(ps, ts) {
+        const el = $('#cards');
+        const panelEl = $('#panel');
+        if (ui.study) {
+            const st = ui.study;
+            const msKey = studyMilestoneKey(st);
+            const sk = ['study-cards', st.state.runId, msKey];
+            if (!changed('cards', sk)) {
+                panelEl?.classList.toggle('has-cards', el.childElementCount > 0);
+                updateStudyClocksInPlace();
+                return;
+            }
+            const privTa = document.getElementById('studyPrivateNote');
+            const colTa = document.getElementById('studyCollisionNote');
+            const actTa = privTa ?? colTa;
+            const prevFocusedId = actTa && document.activeElement === actTa ? actTa.id : null;
+            const prevStart = actTa?.selectionStart ?? null;
+            const prevEnd = actTa?.selectionEnd ?? null;
+            if (privTa)
+                st.state.savedReview.privateNote = privTa.value;
+            if (colTa)
+                st.state.collisionDraftNote = colTa.value;
+            el.innerHTML = renderStudyCardsHtml(st);
+            panelEl?.classList.toggle('has-cards', el.childElementCount > 0);
+            if (prevFocusedId) {
+                const nextAct = document.getElementById(prevFocusedId);
+                if (nextAct) {
+                    nextAct.focus({ preventScroll: true });
+                    if (prevStart !== null && prevEnd !== null) {
+                        nextAct.setSelectionRange(Math.min(prevStart, nextAct.value.length), Math.min(prevEnd, nextAct.value.length));
+                    }
+                }
+            }
+            return;
+        }
         const mine = ts.open.filter((o) => !o.item.reraise);
         const routed = ts.open.filter((o) => o.item.reraise);
         const liveTa = document.getElementById('dissentText');
@@ -1584,8 +1863,6 @@ export async function mountConsole(app) {
         const whyCached = focus ? ui.whyCache.get(focus.item.id) : undefined;
         const whyKey = whyCached ? `${whyCached.title}|${whyCached.seq ?? 0}|${whyCached.routeAtSend ?? ''}|${whyCached.bullets.join('\u0001')}` : '';
         const k = [mine.map((o) => [o.item.id, o.expiresAt, o.closesAt]), routed.map((o) => o.item.id), ui.dissent, canDecide(), ps.primary, ps.planVersion, ps.revisionOutcome, !!ps.draft, hz.pending, hz.cutElapsed, hz.eventKey, hz.revision, hz.eventT, hz.cutAt ?? '', hz.projectedCutAt ?? '', whyKey, focus?.item.id ?? null, issued, coaKey, dSince.map((e) => e.id).join('|'), ui.lens, queueOwnedByStrip, expiredKey];
-        const el = $('#cards');
-        const panelEl = $('#panel');
         if (!changed('cards', k)) {
             panelEl?.classList.toggle('has-cards', el.childElementCount > 0);
             return;
@@ -1713,7 +1990,7 @@ export async function mountConsole(app) {
         const tEnd = Math.max(ps.t, ui.liveT);
         const rv = talon.review(tEnd);
         const stEnd = talon.state(tEnd);
-        const s = SITUATIONS.find((x) => x.id === ui.sit);
+        const s = SITUATIONS.find((x) => x.id === ui.sit) ?? { id: ui.sit, sid: 'P5-STUDY', name: 'Trancas 90s Study', sub: 'Simulated coordination study' };
         const digest = async (text) => {
             const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
             return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -1812,6 +2089,7 @@ export async function mountConsole(app) {
                 itemId: m.itemId,
             })),
             comms: { messages: stEnd.log.filter((e) => e.kind === 'message').length, acks: stEnd.log.filter((e) => e.kind === 'ack').length },
+            ...(ui.study ? { phase5Study: ui.study.exportStudyPackage() } : {}),
         };
         const json = JSON.stringify(pkg, null, 2);
         const sum = await digest(json);
@@ -2161,6 +2439,40 @@ export async function mountConsole(app) {
     }
     /** L1 glance readout for each of the 5 mission bays, re-derived directly from live state. */
     function bayGlance(cat, ps, ts) {
+        if (ui.study) {
+            const st = ui.study.state;
+            const m1 = st.missions.find((m) => m.missionId === 'MSN-FT01');
+            if (cat === 'recon') {
+                if (st.coverage.farSlopeStatus === 'covered-by-camera')
+                    return { v: 'CAM-TRANCAS-W', sub: 'far slope covered', st: 'done', prov: 'mea' };
+                if (m1?.status === 'lost-link')
+                    return { v: 'FT-01 lost link', sub: 'S-7 mast only', st: 'needs', prov: 'mea' };
+                return { v: `FT-01 · ${m1?.status ?? 'retasked'}`, sub: st.studyT >= 1.3 ? 'IR frame ready' : 'checking', st: 'working', prov: 'mea' };
+            }
+            if (cat === 'firewx') {
+                const fa = ui.study.forecastAssessment();
+                if (fa.stage !== 'before-correction')
+                    return { v: 'Road cut · −14 min', sub: '1 h 55 min (unconfirmed)', st: 'needs', prov: 'mod' };
+                return { v: st.studyT >= 1.3 ? 'Heat observed' : 'S-7 anomaly', sub: 'extent unknown', st: 'working', prov: 'mea' };
+            }
+            if (cat === 'situation') {
+                if (st.effectivePlan.effectiveRoute)
+                    return { v: `P-1 v${st.effectivePlan.effectiveVersion} · ${st.effectivePlan.effectiveRoute.toUpperCase()}`, sub: st.effectivePlan.submittedPacketId ? 'revision pending' : 'in force', st: 'working', prov: 'aut' };
+                if (st.effectivePlan.submittedPacketId)
+                    return { v: `${st.effectivePlan.submittedPacketId}`, sub: 'command review pending', st: 'needs', prov: 'aut' };
+                return { v: 'No evacuation proposed', sub: st.observations.length > 1 ? 'heat review' : 'initial verify', st: 'done', prov: 'aut' };
+            }
+            if (cat === 'resources') {
+                const m2 = st.missions.find((m) => m.missionId === 'MSN-FT02');
+                if (m2 && (m2.status === 'enroute' || m2.status === 'usable-frame'))
+                    return { v: 'FT-02 airborne', sub: 'FT-01 head watch', st: 'working', prov: 'mea' };
+                return { v: 'FT-01 diverted', sub: 'Sectors 1–6 paused', st: st.coverage.farSlopeStatus === 'unavailable' ? 'needs' : 'working', prov: 'aut' };
+            }
+            if (cat === 'comms') {
+                const p = st.packets[st.packets.length - 1];
+                return { v: p ? `${p.packetId} · ${p.status}` : st.dispatch.linkedIncidentId ?? 'C-214 check', sub: st.dispatch.mode, st: st.dispatch.mode === 'ambiguous' || p?.status === 'outcome-unknown' ? 'needs' : 'done', prov: 'aut' };
+            }
+        }
         switch (cat) {
             case 'recon': {
                 const drones = ps.units.filter((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
@@ -2723,16 +3035,22 @@ export async function mountConsole(app) {
         }
     }
     function popContent(name) {
+        if (name === 'study-role') {
+            return ui.study ? renderStudyRolePopHtml(ui.study) : `<p>No active Phase 5 Study session. Launch one from the Incidents menu.</p>`;
+        }
         if (name === 'watch')
             return `<h3 class="caps">Watch menu</h3>
       <button class="menu-item" data-act="review">${ui.review ? 'Exit review' : 'After-action review'}</button>
+      <button class="menu-item" data-act="pop" data-pop="sit">Phase 5 Study &amp; Checkpoints</button>
       <button class="menu-item" data-act="scrub">Incident timeline</button>
       <button class="menu-item" data-act="pop" data-pop="authority">Authority and airspace</button>
       <button class="menu-item" data-act="pop" data-pop="agents">TALON activity</button>
       <button class="menu-item" data-act="pop" data-pop="settings">Display and sound</button>
       <button class="menu-item" data-act="keys">Keyboard shortcuts</button>`;
         if (name === 'sit')
-            return `<div class="caps" style="padding:4px 8px">Incidents · Encinal Canyon</div><button class="menu-item" data-act="situation" data-sit="random"><span class="chip" style="height:20px;flex:none">ANY</span><span><b>Assign me a situation</b><small>Random training incident</small></span></button>${SITUATIONS.map((s) => `<button class="menu-item" role="menuitemradio" aria-checked="${s.id === ui.sit}" data-act="situation" data-sit="${s.id}"><span class="chip" style="height:20px;flex:none">${s.sid}</span><span><b>${s.name}</b><small>${s.sub}</small></span></button>`).join('')}`;
+            return `<div class="caps" style="padding:4px 8px">Incidents · Encinal Canyon (Baseline)</div><button class="menu-item" data-act="situation" data-sit="random"><span class="chip" style="height:20px;flex:none">ANY</span><span><b>Assign me a situation</b><small>Random training incident</small></span></button>${SITUATIONS.map((s) => `<button class="menu-item" role="menuitemradio" aria-checked="${s.id === ui.sit && !ui.study}" data-act="situation" data-sit="${s.id}"><span class="chip" style="height:20px;flex:none">${s.sid}</span><span><b>${s.name}</b><small>${s.sub}</small></span></button>`).join('')}
+      <div class="caps ghead" style="padding:8px 8px 4px">Phase 5 Studies · Coordination &amp; Attention (Sim)</div>
+      ${STUDY_CATALOG.map((c) => `<button class="menu-item" role="menuitemradio" aria-checked="${ui.study?.state.checkpoint === c.checkpoint}" data-act="study-launch" data-cp="${c.checkpoint}"><span class="chip" style="height:20px;flex:none">${c.sid}</span><span><b>${esc(c.name)}</b><small>${esc(c.sub)}</small></span></button>`).join('')}`;
         if (name === 'agents') {
             // The One task list: agents with their live lines, then what is waiting on you.
             const ts = talon.state();
@@ -3476,6 +3794,150 @@ export async function mountConsole(app) {
                 ui.expiredDissent = null;
                 keys.delete('cards');
                 return schedule();
+            case 'study-launch':
+                closePop();
+                void mountStudy({ checkpoint: d.cp ?? 'opening' });
+                return;
+            case 'study-view-live':
+                closePop();
+                void viewLiveFromStudy();
+                return;
+            case 'study-return-review':
+                closePop();
+                void returnToReviewFromStudy();
+                return;
+            case 'study-set-variant': {
+                const st = ui.study;
+                if (!st)
+                    return;
+                const nextVar = d.var ?? 'pending';
+                closePop();
+                void mountStudy({ checkpoint: st.state.checkpoint, variant: nextVar, dispatchMode: st.state.dispatch.mode, skipReview: !st.state.inReviewContext });
+                return;
+            }
+            case 'study-set-dispatch': {
+                const st = ui.study;
+                if (!st)
+                    return;
+                const nextMode = d.mode ?? 'linked';
+                closePop();
+                void mountStudy({ checkpoint: st.state.checkpoint, variant: st.state.variant, dispatchMode: nextMode, skipReview: !st.state.inReviewContext });
+                return;
+            }
+            case 'study-toggle-offline':
+                if (ui.study) {
+                    ui.study.state.talonOffline = !ui.study.state.talonOffline;
+                    ui.study.syncAtTime(ui.study.state.studyT);
+                    keys.clear();
+                    render();
+                }
+                return;
+            case 'study-open-activity':
+                ui.panel = true;
+                ui.tab = 'now';
+                ui.studyActivityOpen = true;
+                keys.delete('now');
+                keys.delete('phead');
+                render();
+                return;
+            case 'study-close-activity':
+                ui.studyActivityOpen = false;
+                keys.delete('now');
+                render();
+                return;
+            case 'study-req-cov':
+                ui.study?.requestFarSlopeView();
+                return;
+            case 'study-keep-watch':
+                ui.study?.keepCurrentWatch();
+                return;
+            case 'study-reconcile-cov':
+                ui.study?.reconcileUnknownPacket('PKT-COV-01', 'received');
+                return;
+            case 'study-sim-av-launch':
+                if (ui.study?.applyAviationLaunchEvent().ok) {
+                    player.setStudyFact('study_ft02_airborne', ui.study.state.studyT);
+                }
+                return;
+            case 'study-verify-cad':
+                if (ui.study && d.id)
+                    ui.study.selectDispatchCandidate(d.id, d.label ?? d.id);
+                return;
+            case 'study-send-disp':
+                ui.study?.sendDispatchEvidenceUpdate();
+                return;
+            case 'study-manual-disp':
+                ui.study?.sendDispatchEvidenceUpdate({ manualChannel: true });
+                return;
+            case 'study-toggle-perm-drift':
+                if (ui.study) {
+                    ui.study.state.assignment.permissionState = ui.study.state.assignment.permissionState === 'active' ? 'location-changed' : 'active';
+                    ui.study.syncAtTime(ui.study.state.studyT);
+                    keys.delete('cards');
+                    render();
+                }
+                return;
+            case 'study-submit-p1-a':
+                ui.study?.submitProposalForCommand('route-a', 'Submit P-1 · Route A (Command Review)');
+                return;
+            case 'study-submit-b-v2':
+                ui.study?.submitProposalForCommand('route-b', 'Submit P-1 · Route B Split (v2)');
+                return;
+            case 'study-jump-t':
+                if (ui.study && d.t) {
+                    const nt = Number(d.t);
+                    player.setTime(nt);
+                    ui.liveT = nt;
+                    ui.study.syncAtTime(nt);
+                    render();
+                }
+                return;
+            case 'study-ack-89':
+                ui.study?.acknowledgeForecastStage('t89');
+                return;
+            case 'study-ack-115':
+                ui.study?.acknowledgeForecastStage('t115');
+                return;
+            case 'study-cmd-approve':
+                if (ui.study?.state.effectivePlan.submittedPacketId) {
+                    const pid = ui.study.state.effectivePlan.submittedPacketId;
+                    if (ui.study.applyCommandDisposition(pid, 'approved')) {
+                        if (ui.study.state.effectivePlan.effectiveRoute === 'route-b')
+                            player.setActiveRoute('route-b');
+                    }
+                }
+                return;
+            case 'study-cmd-decline':
+                if (ui.study?.state.effectivePlan.submittedPacketId) {
+                    ui.study.applyCommandDisposition(ui.study.state.effectivePlan.submittedPacketId, 'declined');
+                }
+                return;
+            case 'study-late-v1':
+                if (ui.study) {
+                    if (!ui.study.state.packets.some((p) => p.packetId === 'PKT-PLAN-A-v1')) {
+                        ui.study.state.packets.unshift({
+                            packetId: 'PKT-PLAN-A-v1', attemptToken: 'v1-init', kind: 'proposal-submission', version: 1, incidentId: 'study-90s', subjectId: 'plan-p1', recipient: 'Incident Command', objective: 'Initial Route A v1', locationLabel: 'Zone 1 South', attachments: [], evidenceSummary: 'Initial A v1', observedEvidenceAt: 6.5, status: 'submitted', createdAt: 6.5, sentAt: 6.5, receiptAt: null, partnerDecisionAt: null, partnerDecisionNote: null, effectiveAt: 7.0, excludedPrivateNoteCount: 0,
+                        });
+                    }
+                    ui.study.applyLateReceiptToPacket('PKT-PLAN-A-v1', ui.study.state.studyT);
+                }
+                return;
+            case 'study-req-handoff':
+                ui.study?.requestHandoff();
+                if (ui.pop === 'study-role') {
+                    const p = $('#pop');
+                    if (p)
+                        p.innerHTML = renderStudyRolePopHtml(ui.study);
+                }
+                return;
+            case 'study-res-handoff':
+                ui.study?.resolveHandoff(d.ok === '1');
+                if (ui.pop === 'study-role') {
+                    const p = $('#pop');
+                    if (p)
+                        p.innerHTML = renderStudyRolePopHtml(ui.study);
+                }
+                return;
             case 'scrub':
                 ui.replay = !ui.replay;
                 return schedule();
@@ -3965,7 +4427,16 @@ export async function mountConsole(app) {
         tip.classList.add('on');
     });
     $('#cards').addEventListener('input', (e) => {
-        const ta = e.target.closest('#dissentText');
+        const tgt = e.target;
+        const st = ui.study;
+        if (st && tgt instanceof HTMLTextAreaElement) {
+            if (tgt.id === 'studyPrivateNote')
+                st.saveReviewDraft(tgt.value, tgt.selectionStart ?? tgt.value.length, tgt.selectionEnd ?? tgt.value.length, true, player.getTime());
+            else if (tgt.id === 'studyCollisionNote')
+                st.state.collisionDraftNote = tgt.value;
+            return;
+        }
+        const ta = tgt.closest('#dissentText');
         if (!ta || !ui.dissent)
             return;
         ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), ta.value);
@@ -4143,6 +4614,17 @@ export async function mountConsole(app) {
         if (/^[1-9]$/.test(k)) {
             if (!canDecide() || !isCardsSurfaceVisible())
                 return;
+            if (ui.study) {
+                if (ui.study.state.inReviewContext)
+                    return;
+                const studyBtns = [...$('#cards').querySelectorAll('.study-opt')];
+                const sb = studyBtns[Number(k) - 1];
+                if (sb && isElementVisiblyActionable(sb)) {
+                    ev.preventDefault();
+                    sb.click();
+                }
+                return;
+            }
             const ts = talon.state();
             // F2: keys 1-3 always answer the FOCUS card (the operator may have promoted a
             // queued item into it — the keys follow the card, never the queue order).
@@ -4232,8 +4714,20 @@ export async function mountConsole(app) {
     // Suites and deep links are unaffected: the choreography requires both `situation` and
     // `intro` params to be absent, and `?boot=live|record` forces either path.
     const bootMode = params.get('boot');
-    const choreo = (bootMode === 'record') || (!params.has('situation') && !params.has('intro') && !params.has('phase') && !store.get('recordIntro', false) && ui.sit === 'wui-breakout' && bootMode !== 'live');
-    if (choreo) {
+    const urlCp = params.get('checkpoint');
+    const urlVar = params.get('studyVariant');
+    const urlDisp = params.get('dispatchMode');
+    const isStudyBoot = params.get('situation') === 'study-90s' || !!urlCp;
+    const choreo = !isStudyBoot && ((bootMode === 'record') || (!params.has('situation') && !params.has('intro') && !params.has('phase') && !store.get('recordIntro', false) && ui.sit === 'wui-breakout' && bootMode !== 'live'));
+    if (isStudyBoot) {
+        await mountStudy({
+            checkpoint: urlCp ?? 'opening',
+            variant: urlVar ?? 'pending',
+            dispatchMode: urlDisp ?? 'linked',
+            skipReview: params.get('skipReview') === '1',
+        });
+    }
+    else if (choreo) {
         await mount('falsepos');
         ui.recordMode = true;
         ui.review = true;
