@@ -1,5 +1,9 @@
 # Sentinel — Case-Study Pointers for the Portfolio
 
+**Phases 5 and 6 · Design proposal** — [Prepared plans and the operator workspace](../design-plans/SENTINEL-PHASES-5-6.md). The most useful pair of frames shows the same revised forecast with Route A in force and with Route B already selected and authorized. Explain which assumption changed, why only one case needs a new proposal and what remains unverified in both. [Decision atlas](../design-plans/SENTINEL-PHASES-5-6-SCENARIOS.md) · [Evaluation plan and claim boundaries](../design-plans/SENTINEL-PHASES-5-6-EVALUATION.md). These documents describe design intent pending review.
+
+**Design decision to feature** · [Stable structure, adaptive information and temporary intervention](TALON-INTERACTION-ARCHITECTURE.md) · [Interactive TALON presence study](TALON-PRESENCE.html). These are proposed interactions awaiting validation. Keep them separate from claims about the running prototype.
+
 > **Status**: canonical · Written for the portfolio case study of this project. Every claim below is
 > backed by a running artifact in this repo — link or show the artifact, never the assertion alone.
 

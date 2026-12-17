@@ -54,9 +54,10 @@ async function open(q, w = 1600, h = 960, pinned) {
     await new Promise((r) => setTimeout(r, 500));
     const taskpop = !!document.getElementById('pop') && document.getElementById('pop').textContent.includes('TALON agents');
     document.body.click();
-    document.querySelector('[data-act=review]')?.click();
+    document.querySelector('[data-pop=watch]')?.click();
+    document.querySelector('#pop [data-act=review]')?.click();
     const reviewTl = await poll(() => !document.querySelector('#timeline')?.hidden, 8000);
-    document.querySelector('[data-act=review]')?.click();
+    document.querySelector('#topbar [data-act=review]')?.click();
     return { ...live, dev, askCards, chatShut2, chat, taskpop, reviewTl };
   });
   check('surfaces v2.2: mascot rail, no board bar, no exercise on live surface, dev menu, calm crew deck, cards only when open, persistent TALON dock (boots expanded, face toggles collapse)', surf.rail && !surf.boardhead && !surf.exhandle && surf.tlHidden && surf.calm && surf.segs.length >= 4 && !surf.chatShut && surf.dev && surf.askCards && surf.chatShut2 && surf.chat && surf.taskpop && surf.reviewTl, JSON.stringify(surf));
@@ -163,7 +164,7 @@ async function open(q, w = 1600, h = 960, pinned) {
   const s60 = await snap();
   await page.evaluate(() => { player.setTime(130); player.setTime(-20); player.setTime(60); }); await sleep(300);
   check('scrub forward and back restores map and TALON exactly', (await snap()) === s60);
-  await page.evaluate(() => document.querySelector('[data-act=review]').click());
+  await page.evaluate(() => { document.querySelector('[data-pop=watch]')?.click(); document.querySelector('#pop [data-act=review]')?.click(); });
   await sleep(600);
   const rv = await page.evaluate(() => { const r = talon.review(); return { m: r.measures.map((x) => x.label + '=' + x.value), d: r.decisions.length, ui: !!document.querySelector('.measure') }; });
   check('after-action review: measures, decisions, rendered', rv.m.length >= 4 && rv.d >= 4 && rv.ui, rv.m.join(' · '));
@@ -312,7 +313,7 @@ async function open(q, w = 1600, h = 960, pinned) {
   states.push(await runAxe('detection-card'));
   await page.evaluate(() => document.querySelector('.orb')?.click()); await sleep(600);
   states.push(await runAxe('drawer'));
-  await page.evaluate(() => document.querySelector('[data-act=review]')?.click()); await sleep(900);
+  await page.evaluate(() => { document.querySelector('[data-pop=watch]')?.click(); document.querySelector('#pop [data-act=review]')?.click(); }); await sleep(900);
   states.push(await runAxe('review'));
   const bad = states.filter((s) => s.count > 0);
   check('a11y: axe-core clean on standby, decision card, drawer and review states', bad.length === 0, bad.map((s) => `${s.label}: ${s.list.join(', ')}`).join(' | ') || states.map((s) => s.label).join(' · '));
@@ -580,7 +581,10 @@ async function open(q, w = 1600, h = 960, pinned) {
     const cards = document.querySelector('.cards')?.getBoundingClientRect();
     return { shut: !!document.querySelector('.card.coa-shut'), fits: opts.length > 0 && last && cards && last.bottom <= cards.bottom + 2 };
   });
-  await lap.evaluate(() => document.querySelector('[data-pop="settings"]')?.click());
+  await lap.evaluate(() => document.querySelector('[data-pop="watch"]')?.click());
+  await lap.waitForSelector('#pop [data-pop="settings"]', { visible: true, timeout: 2000 }).catch(() => {});
+  await sleep(200);
+  await lap.evaluate(() => document.querySelector('#pop [data-pop="settings"]')?.click());
   await sleep(400);
   await lap.evaluate(() => [...document.querySelectorAll('button')].find((b) => /high-lux/i.test(b.textContent))?.click());
   await sleep(1200);

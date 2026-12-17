@@ -89,7 +89,10 @@ export class TalonAgent {
         return this.cfg.model;
     }
     /** One operator turn: message → provider (≤2 tool rounds) → guarded reply. */
-    async ask(text, facts) {
+    async ask(text, facts, meta, opts) {
+        const valid = () => !opts?.signal?.aborted && (!opts?.isValid || opts.isValid());
+        if (!valid())
+            return null;
         const ps = this.player.getState();
         const { sheet, text: factText } = buildFactSheet(ps, facts, this.talon.state(ps.t).open);
         const system = buildSystemPrompt(factText);
@@ -98,23 +101,39 @@ export class TalonAgent {
             { role: 'user', content: text },
         ];
         const question = text;
+        let acceptedReply = null;
         try {
             for (let round = 0; round < 2; round++) {
-                const turns = await this.callProvider(messages);
+                if (!valid())
+                    return null;
+                const turns = await this.callProvider(messages, opts?.signal);
+                if (!valid())
+                    return null;
                 let spoke = false;
                 for (const turn of turns) {
                     if (turn.text) {
+                        if (!valid())
+                            return null;
                         const guard = validateReply(turn.text, factText, question);
                         if (guard.passed) {
-                            this.talon.agentReply(turn.text);
+                            if (!valid())
+                                return null;
+                            this.talon.agentReply(turn.text, undefined, undefined, meta);
                             spoke = true;
+                            acceptedReply = turn.text;
                         }
                         else {
-                            this.talon.agentReply(`Held by the truth guard — ${guard.reason}. Nothing happened.`);
+                            if (!valid())
+                                return null;
+                            this.talon.agentReply(`Held by the truth guard — ${guard.reason}. Nothing happened.`, undefined, undefined, meta);
                         }
                     }
                     if (turn.tool) {
-                        const result = this.execTool(turn.tool.name, turn.tool.args ?? {}, sheet);
+                        if (!valid())
+                            return null;
+                        const result = this.execTool(turn.tool.name, turn.tool.args ?? {}, sheet, opts);
+                        if (!valid())
+                            return null;
                         messages.push(this.cfg.provider === 'anthropic'
                             ? { role: 'assistant', content: [{ type: 'tool_use', id: turn.tool.id, name: turn.tool.name, input: turn.tool.args }] }
                             : { role: 'assistant', content: null, tool_calls: [{ id: turn.tool.id, type: 'function', function: { name: turn.tool.name, arguments: JSON.stringify(turn.tool.args) } }] });
@@ -124,9 +143,14 @@ export class TalonAgent {
                 if (spoke || !turns.some((t) => t.tool))
                     break;
             }
+            return valid() ? acceptedReply : null;
         }
         catch (err) {
-            this.talon.agentReply(`The model call failed (${err.message}). Falling back to scripted replies.`);
+            if (opts?.signal?.aborted || err?.name === 'AbortError' || (opts?.isValid && !opts.isValid())) {
+                return null;
+            }
+            this.talon.agentReply(`The model call failed (${err?.message ?? String(err)}). Falling back to scripted replies.`, undefined, undefined, meta);
+            return null;
         }
     }
     toolResultMessage(id, name, result) {
@@ -135,11 +159,16 @@ export class TalonAgent {
             ? { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] }
             : { role: 'tool', tool_call_id: id, name, content };
     }
-    execTool(name, args, sheet) {
+    execTool(name, args, sheet, opts) {
+        const valid = () => !opts?.signal?.aborted && (!opts?.isValid || opts.isValid());
+        if (!valid())
+            return null;
         if (name === 'read_situation')
             return sheet;
         if (name === 'focus') {
             const label = String(args.label ?? '');
+            if (!valid())
+                return null;
             this.hooks.onFocus([{ label }]);
             return { ok: true, note: 'attention only' };
         }
@@ -157,31 +186,36 @@ export class TalonAgent {
                 options: labels.slice(0, 3).map((l, i) => ({ id: `o${i + 1}`, label: String(l).slice(0, 60), recommended: i === 0 })),
                 evidence: args.evidenceLabel ? [{ label: String(args.evidenceLabel) }] : undefined,
             };
+            if (!valid())
+                return null;
             const r = this.talon.injectItem(item);
-            if (r.ok)
+            if (r.ok && valid())
                 this.hooks.onItem(item);
             return r;
         }
         return { ok: false, reason: `unknown tool ${name}` };
     }
-    async callProvider(messages) {
+    async callProvider(messages, signal) {
+        const fetcher = this.cfg.fetcher ?? globalThis.fetch;
         if (this.cfg.provider === 'anthropic') {
             const system = messages.find((m) => m.role === 'system');
             const rest = messages.filter((m) => m.role !== 'system');
-            const res = await fetch(`${this.cfg.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
+            const res = await fetcher(`${this.cfg.baseUrl ?? 'https://api.anthropic.com'}/v1/messages`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-api-key': this.cfg.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
                 body: JSON.stringify({ model: this.cfg.model, max_tokens: 500, system: system?.content, messages: rest, tools: TOOL_DECLARATIONS.map(({ function: f }) => ({ name: f.name, description: f.description, input_schema: f.parameters })) }),
+                signal,
             });
             if (!res.ok)
                 throw new Error(`provider ${res.status}`);
             const data = (await res.json());
             return (data.content ?? []).map((b) => b.type === 'text' && b.text ? { text: b.text } : b.type === 'tool_use' ? { tool: { id: b.id ?? 't', name: b.name ?? '', args: b.input ?? {} } } : {}).filter((x) => x.text || x.tool);
         }
-        const res = await fetch(`${this.cfg.baseUrl ?? 'https://api.openai.com/v1'}/chat/completions`, {
+        const res = await fetcher(`${this.cfg.baseUrl ?? 'https://api.openai.com/v1'}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.key}` },
             body: JSON.stringify({ model: this.cfg.model, messages, tools: TOOL_DECLARATIONS, tool_choice: 'auto', temperature: 0.2, max_tokens: 500 }),
+            signal,
         });
         if (!res.ok)
             throw new Error(`provider ${res.status}`);

@@ -53,7 +53,7 @@ const quiet = (errs) => errs.length === 0;
       dz3: engine.units.some((u) => u.spec.id === 'DZ-3'),
       ft2: engine.units.find((u) => u.spec.id === 'FT-02')?.spec.detail ?? '',
       order: s.log.some((e) => /order issued/i.test(e.title)),
-      cut: s.log.some((e) => /Rd is cut/i.test(e.title)),
+      cut: s.log.some((e) => /Rd is cut|Projected cut time elapsed/i.test(e.title)),
       handover: s.log.some((e) => /head watch handed to FT-02/i.test(e.title)),
       rv: T.review().measures.map((m) => m.label + '=' + m.value),
     };
@@ -186,7 +186,7 @@ const quiet = (errs) => errs.length === 0;
   const f2 = await page.evaluate(() => {
     player.setTime(3.0); player.answer('noop', 'x'); // fresh branch
     player.setTime(3.2); talon.answer('dismiss', 'watch');
-    player.setTime(19);
+    player.setTime(23.5);
     return talon.state().log.some((e) => /burned out within permit/i.test(e.title));
   });
   check('F2 falsepos watch: plot watched to the end, closed', f2);
@@ -344,50 +344,101 @@ const quiet = (errs) => errs.length === 0;
   await v2.page.close();
 }
 
-// V3 — the both-open state (decision card + persistent TALON dock, 2026-11-11): the dock is
-// furniture — the cards park in the lane immediately left of it (no displacement transform;
-// --panel-right-w tracks the dock), the tools stay parked left and clickable, nothing overflows.
+// V3 — unified default first (wideSplit: false, #cards inside #panel), then Pin dual
+// on wide displays (>= 1680px) where #cards reparents left of #panel with zero overlap.
 {
   for (const [w, h] of [[1920, 1080], [1280, 800]]) {
     const v3 = await open(`situation=wui-breakout&phase=D`, w, h);
-    const r3 = await v3.page.evaluate(async () => {
+    const r3 = await v3.page.evaluate(async (width) => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (fn, ms = 5000) => {
+        const t0 = Date.now();
+        for (;;) {
+          const v = fn();
+          if (v) return v;
+          if (Date.now() - t0 > ms) return null;
+          await sleep(100);
+        }
+      };
       // ensure the dock is expanded (it boots expanded; a prior step may have collapsed it)
       if (document.querySelector('#panel')?.classList.contains('shut')) document.querySelector('#rail [data-act=panel]')?.click();
-      const t0 = Date.now();
-      for (;;) {
-        if (!document.querySelector('#panel')?.classList.contains('shut')) break;
-        if (Date.now() - t0 > 5000) break;
-        await sleep(100);
-      }
-      await sleep(400); // one render + the inset tween settle
-      const tx = (el) => { const m = /matrix\(1, 0, 0, 1, (-?[\d.]+),/.exec(getComputedStyle(el).transform); return m ? Math.round(parseFloat(m[1])) : 0; };
-      const tools = document.querySelector('.tools');
-      const cards = document.querySelector('#cards');
-      const dock = document.querySelector('#panel');
-      const tr = tools.getBoundingClientRect(), cr = cards.getBoundingClientRect(), dr = dock.getBoundingClientRect();
-      const covered = [...tools.querySelectorAll('button')].filter((b) => {
-        const r = b.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return !hit || !b.contains(hit);
-      }).length;
-      const gap = cr.width ? Math.round(dr.left - cr.right) : null;
-      return {
-        dockOpen: !dock.classList.contains('shut'),
-        cardsLeftOfDock: !cr.width || cr.right <= dr.left + 1,
-        gap,
-        covered,
-        toolsTx: tx(tools),
-        cardsTx: tx(cards),
-        tools: [tr.left, tr.right].map(Math.round),
-        cards: [cr.left, cr.right].map(Math.round),
-        dock: [dr.left, dr.right].map(Math.round),
-        overflow: document.documentElement.scrollWidth > innerWidth + 1,
+      await until(() => !document.querySelector('#panel')?.classList.contains('shut'));
+      await sleep(300);
+
+      const measure = () => {
+        const tx = (el) => { const m = /matrix\(1, 0, 0, 1, (-?[\d.]+),/.exec(getComputedStyle(el).transform); return m ? Math.round(parseFloat(m[1])) : 0; };
+        const app = document.querySelector('#app');
+        const tools = document.querySelector('.tools');
+        const cards = document.querySelector('#cards');
+        const dock = document.querySelector('#panel');
+        const pbody = document.querySelector('#pbody');
+        const tr = tools.getBoundingClientRect(), cr = cards.getBoundingClientRect(), dr = dock.getBoundingClientRect(), pr = pbody.getBoundingClientRect();
+        const hitBlocked = (el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return true;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !hit || !el.contains(hit);
+        };
+        const summary = tools.querySelector('summary');
+        const wasOpen = tools.hasAttribute('open');
+        if (wasOpen) tools.removeAttribute('open');
+        let covered = !summary || hitBlocked(summary) ? 1 : 0;
+        let toolBtnCount = 0;
+        try {
+          tools.setAttribute('open', '');
+          const mapBtns = [...tools.querySelectorAll('.map-controls button')];
+          toolBtnCount = mapBtns.length;
+          if (toolBtnCount === 0) covered += 1;
+          for (const el of [...(summary ? [summary] : []), ...mapBtns]) {
+            if (hitBlocked(el)) covered += 1;
+          }
+        } finally {
+          if (!wasOpen) tools.removeAttribute('open');
+        }
+        const cardsPbodyOverlap = (() => {
+          const ow = Math.min(cr.right, pr.right) - Math.max(cr.left, pr.left);
+          const oh = Math.min(cr.bottom, pr.bottom) - Math.max(cr.top, pr.top);
+          return ow > 1 && oh > 1;
+        })();
+        return {
+          dockOpen: !dock.classList.contains('shut'),
+          wideSplit: app.classList.contains('wide-split'),
+          cardsParentId: cards.parentElement?.id || null,
+          cardsInsidePanel: dock.contains(cards),
+          cardsPbodyOverlap,
+          cardsLeftOfDock: !cr.width || cr.right <= dr.left + 1,
+          gap: cr.width ? Math.round(dr.left - cr.right) : null,
+          covered,
+          toolBtnCount,
+          toolsTx: tx(tools),
+          cardsTx: tx(cards),
+          tools: [tr.left, tr.right].map(Math.round),
+          cards: [cr.left, cr.right].map(Math.round),
+          dock: [dr.left, dr.right].map(Math.round),
+          hasPinDual: !!document.querySelector('[data-act="widesplit"]'),
+          overflow: document.documentElement.scrollWidth > innerWidth + 1,
+        };
       };
-    });
+
+      const unified = measure();
+      let pinDual = null;
+      if (width >= 1680) {
+        document.querySelector('[data-act="widesplit"]')?.click();
+        await until(() => document.querySelector('#app')?.classList.contains('wide-split') && document.querySelector('#cards')?.parentElement?.id === 'app');
+        await sleep(350);
+        pinDual = measure();
+      }
+      return { unified, pinDual };
+    }, w);
     await shot(v3.page, `bothopen-${w}`);
-    check(`V3 ${w}×${h}: persistent dock + card — cards park left of the dock (no displacement), tools parked left and clickable, no overflow`,
-      r3.dockOpen && r3.cardsLeftOfDock && r3.gap !== null && r3.gap >= 8 && r3.gap <= 16 && r3.covered === 0 && Math.abs(r3.toolsTx) <= 1 && Math.abs(r3.cardsTx) <= 1 && !r3.overflow, JSON.stringify(r3));
+    const uOk = r3.unified.dockOpen && !r3.unified.wideSplit && r3.unified.cardsInsidePanel && !r3.unified.cardsPbodyOverlap && r3.unified.covered === 0 && Math.abs(r3.unified.toolsTx) <= 1 && Math.abs(r3.unified.cardsTx) <= 1 && !r3.unified.overflow;
+    if (w >= 1680) {
+      const p = r3.pinDual;
+      const pOk = !!p && p.dockOpen && p.wideSplit && p.cardsParentId === 'app' && p.cardsLeftOfDock && p.gap !== null && p.gap >= 8 && p.gap <= 16 && p.covered === 0 && Math.abs(p.toolsTx) <= 1 && Math.abs(p.cardsTx) <= 1 && !p.overflow;
+      check(`V3 ${w}×${h}: unified default (#cards inside #panel, zero overlap) + Pin dual (cards left of dock, tools clear, no overflow)`, uOk && pOk, JSON.stringify(r3));
+    } else {
+      check(`V3 ${w}×${h}: unified default (#cards inside #panel, Pin dual hidden below 1680px, tools clear, no overflow)`, uOk && !r3.unified.hasPinDual, JSON.stringify(r3.unified));
+    }
     await v3.page.close();
   }
 }
@@ -401,6 +452,10 @@ const quiet = (errs) => errs.length === 0;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const out = { hud: !!document.querySelector('#hudFrame'), bearing: '', lens: 'absent', lensFocus: null, lensRead: false, tetherOn: false, tetherTag: '', tetherLine: false, tetherOff: false, probe: 'closed', probeEsc: false, pass: false };
     for (let i = 0; i < 40 && !document.querySelector('.tl-stop'); i++) await sleep(150);
+    if (document.querySelector('.card.coa-shut')) {
+      document.querySelector('[data-act="coatog"]')?.click();
+      for (let i = 0; i < 20 && document.querySelector('.card.coa-shut'); i++) await sleep(100);
+    }
     out.bearing = document.querySelector('#hudBearing')?.textContent ?? '';
     const b30 = document.querySelector('.tl-stop[data-min="30"]');
     if (b30) {

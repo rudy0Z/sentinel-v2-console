@@ -206,7 +206,7 @@ const LAYER_GROUPS = [
     ['assets', 'Docks & sensors', 'Drone docks, thermal masts'],
 ];
 const BASE_LAYERS = [['units', 'Ground units'], ['drones', 'Drones'], ['vegetation', 'Vegetation'], ['roads', 'Roads'], ['buildings', 'Structures'], ['contours', 'Contours'], ['labels', 'Place names']];
-/** One-keystroke doctrinal dissent reasons (Q/W/E) — the verbatim note stays optional. */
+/** Doctrinal dissent reasons — explicitly selectable via chip buttons (never single-letter text hijacks). */
 const DISSENT_CHIPS = [
     ['Q', 'Field / radio intel supersedes the projection.'],
     ['W', 'Crew or aircraft safety margin.'],
@@ -234,6 +234,12 @@ export async function mountConsole(app) {
     window.engine = engine;
     app.insertAdjacentHTML('beforeend', SHELL);
     ensureAvionics();
+    app.querySelector('details.tools')?.addEventListener('toggle', () => { positionInspector(); drawTether(); });
+    $('#deckPanel').addEventListener('scroll', (e) => {
+        const wb = e.target?.closest('.wbody');
+        if (wb)
+            captureDeckScroll();
+    }, true);
     // Degraded-comms cue: the console runs on local data, but say it if the link drops.
     addEventListener('offline', () => toast('Network link down · console on local data only'));
     addEventListener('online', () => toast('Network link restored'));
@@ -299,16 +305,26 @@ export async function mountConsole(app) {
     }
     const ui = {
         sit: (params.get('situation') === 'random' ? SITUATIONS[Math.floor(Math.random() * SITUATIONS.length)].id : params.get('situation')) ?? store.get('situation', 'wui-breakout'),
-        // TALON's home is the right dock (2026-11-11): expanded by default, collapsible to a
-        // slim tab (T / phead chevron). ?talon=shut boots it collapsed for narrow checks.
         panel: params.get('talon') !== 'shut',
         tab: 'now',
+        threadExpanded: false,
+        wideSplit: store.get('wideSplit', false),
         // Counterfactual time lens: focused spread-model horizon in minutes (0 = NOW, view state only).
         lens: 0,
         // The crew deck's open category panel (L2) - one CATEGORY at a time, risen above its segment.
         deckPanel: null,
-        // F1: the road-cut awareness card is acknowledged for this session (never on timeout)
-        cutAcked: false,
+        savedDeckCat: null,
+        savedPanelBeforeDeck: false,
+        deckMemory: new Map(),
+        // Lock active decision focus while the operator is mid-response (typing, dissenting, comparing)
+        lockedFocusId: null,
+        // Keyed hazard acknowledgements: scoped by run, situation, hazard state key, and revision.
+        runId: `run-boot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        hazardAcks: [],
+        whyCache: new Map(),
+        whyReqSeq: 0,
+        whyItemSeq: new Map(),
+        suggestOpen: false,
         logAgent: 'all',
         pinned: store.get('pinned', ['weather', 'fleet']),
         review: false,
@@ -323,8 +339,11 @@ export async function mountConsole(app) {
         sel: null,
         hoverEv: null,
         dissent: null,
+        dissentDrafts: new Map(),
+        cmdDrafts: new Map(),
+        expiredDissent: null,
         coaToggled: new Set(),
-        takSync: new Set(),
+        takSync: new Map(),
         /** P5 working-memory anchor: scene time of the operator's last recorded decision. */
         lastDecisionT: -Infinity,
         /** P3 mic presence: the ears, not the voice. On the net by default (ambient); muted
@@ -352,6 +371,22 @@ export async function mountConsole(app) {
         ai: store.get('ai', null),
         aiProvider: 'openai',
     };
+    const draftKey = (itemId, optionId, runId = ui.runId, sitId = ui.sit) => `${runId}|${sitId}|${itemId}|${optionId}`;
+    const cmdDraftKey = (runId = ui.runId, sitId = ui.sit) => `${runId}|${sitId}`;
+    const takSyncKey = (id, ver = player?.getState()?.planVersion ?? 0, runId = ui.runId, sitId = ui.sit) => `${runId}|${sitId}|${id}|v${ver}`;
+    const activeAiControllers = new Set();
+    const itemAiControllers = new Map();
+    function abortAllAiRequests() {
+        for (const ctrl of activeAiControllers) {
+            try {
+                ctrl.abort();
+            }
+            catch { /* already aborted */ }
+        }
+        activeAiControllers.clear();
+        itemAiControllers.clear();
+    }
+    let rec = null;
     let player;
     let talon;
     let sit;
@@ -369,6 +404,14 @@ export async function mountConsole(app) {
         return cache.get(id);
     }
     async function mount(id, phaseParam) {
+        abortAllAiRequests();
+        if (rec) {
+            try {
+                rec.stop();
+            }
+            catch { /* ignore */ }
+            rec = null;
+        }
         sit = await loadSituation(id);
         ui.sit = id;
         store.set('situation', id);
@@ -381,8 +424,51 @@ export async function mountConsole(app) {
         window.talon = talon;
         scale = new TimeScale(sit);
         growth = buildGrowth(sit, world);
-        Object.assign(ui, { review: false, sel: null, dissent: null, hold: null, feedDrone: null, feedSensor: null, tab: 'now', hoverEv: null, cardFocus: null, recordMode: false, endNudged: false, modMea: false, lastDecisionT: -Infinity });
+        batHist.clear();
+        wxHist.clear();
+        structOpen = false;
+        ui.coaToggled.clear();
+        ui.whyCache.clear();
+        ui.whyItemSeq.clear();
+        ui.deckMemory.clear();
+        latching = false;
+        tetherSrc = null;
+        tetherTarget = null;
+        brushKey = '';
+        Object.assign(ui, {
+            review: false,
+            sel: null,
+            dissent: null,
+            expiredDissent: null,
+            hold: null,
+            feedDrone: null,
+            feedSensor: null,
+            tab: 'now',
+            threadExpanded: false,
+            suggestOpen: false,
+            lens: 0,
+            deckPanel: null,
+            savedDeckCat: null,
+            savedPanelBeforeDeck: false,
+            logAgent: 'all',
+            listening: false,
+            lockedFocusId: null,
+            hoverEv: null,
+            cardFocus: null,
+            recordMode: false,
+            endNudged: false,
+            modMea: false,
+            lastDecisionT: -Infinity,
+            runId: `run-${id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            hazardAcks: [],
+        });
+        applyLens();
+        drawTether();
+        const cmdEl = $('#cmd');
+        if (cmdEl)
+            cmdEl.value = ui.cmdDrafts.get(cmdDraftKey()) ?? '';
         ui.seen = new Set();
+        keys.clear();
         stopPlay();
         const pi = phaseParam ? Math.max(0, sit.phases.findIndex((p) => p.id === phaseParam)) : 0;
         const t0 = sit.phases[pi]?.t ?? sit.clock.start;
@@ -398,20 +484,31 @@ export async function mountConsole(app) {
         player.on('phase', onPhase);
         buildTimeline();
         applyHiddenGroups();
+        keys.clear();
         schedule();
     }
     /** P1 record loop: non-destructive preemption. The operator is reviewing the S-04
      *  record when the breakout lands; the record is bookmarked, not discarded. Returning
      *  to live rebuilds the live incident (decisions are a function of the rebuilt talon) —
      *  the choreography preempts before any decision exists, so the normal path loses nothing. */
+    let preempting = false;
     async function runPreemption() {
-        if (!ui.recordMode || ui.bookmark)
+        if (preempting || !ui.recordMode || ui.bookmark)
             return;
-        chime('interrupt');
-        ui.bookmark = { sit: ui.sit, t: player.getTime(), label: `${SITUATIONS.find((x) => x.id === ui.sit)?.sid ?? 'S-04'} · ${SITUATIONS.find((x) => x.id === ui.sit)?.name ?? 'record'}`, liveT: -Infinity };
-        ui.recordMode = false;
-        toast('P0 preemption · S-05 Encinal Canyon breakout detected — recon launched under SO-2. Your S-04 record is bookmarked.', 'critical');
-        await mount('wui-breakout');
+        preempting = true;
+        try {
+            chime('interrupt');
+            const bm = { sit: ui.sit, t: player.getTime(), label: `${SITUATIONS.find((x) => x.id === ui.sit)?.sid ?? 'S-04'} · ${SITUATIONS.find((x) => x.id === ui.sit)?.name ?? 'record'}`, liveT: -Infinity };
+            toast('New 911 report · Trancas ridge. FT-01 is investigating. Your review is saved.', 'critical');
+            await mount('wui-breakout', 'B');
+            ui.bookmark = bm;
+            player.setTime(0.05);
+            ui.liveT = 0.05;
+            startPlay();
+        }
+        finally {
+            preempting = false;
+        }
     }
     async function resumeRecord() {
         const bm = ui.bookmark;
@@ -422,6 +519,17 @@ export async function mountConsole(app) {
         // working-memory anchor survive; the rebuilt live scene re-arms with them.
         bm.overrides = player.getOverrides();
         bm.lastDecisionT = ui.lastDecisionT;
+        bm.runId = ui.runId;
+        bm.hazardAcks = [...ui.hazardAcks];
+        const cmdEl = $('#cmd');
+        bm.cmdDraft = cmdEl ? cmdEl.value : (ui.cmdDrafts.get(cmdDraftKey()) ?? '');
+        if (bm.cmdDraft)
+            ui.cmdDrafts.set(cmdDraftKey(bm.runId, 'wui-breakout'), bm.cmdDraft);
+        else
+            ui.cmdDrafts.delete(cmdDraftKey(bm.runId, 'wui-breakout'));
+        bm.dissentDrafts = [...ui.dissentDrafts.entries()].filter(([k]) => k.startsWith(`${bm.runId}|`));
+        bm.takSync = [...ui.takSync.entries()].filter(([k]) => k.startsWith(`${bm.runId}|`));
+        bm.whyCache = [...ui.whyCache.entries()];
         await mount(bm.sit);
         ui.recordMode = true;
         ui.review = true;
@@ -441,6 +549,31 @@ export async function mountConsole(app) {
             player.restoreOverrides(restored);
             ui.lastDecisionT = bm.lastDecisionT ?? ui.lastDecisionT;
         }
+        if (bm.runId)
+            ui.runId = bm.runId;
+        if (bm.hazardAcks?.length)
+            ui.hazardAcks = [...bm.hazardAcks];
+        if (bm.dissentDrafts?.length) {
+            for (const [k, v] of bm.dissentDrafts)
+                ui.dissentDrafts.set(k, v);
+        }
+        if (bm.takSync?.length) {
+            for (const [k, v] of bm.takSync)
+                ui.takSync.set(k, v);
+        }
+        if (bm.whyCache?.length) {
+            for (const [k, v] of bm.whyCache)
+                ui.whyCache.set(k, v);
+        }
+        if (bm.cmdDraft !== undefined) {
+            if (bm.cmdDraft)
+                ui.cmdDrafts.set(cmdDraftKey(), bm.cmdDraft);
+            else
+                ui.cmdDrafts.delete(cmdDraftKey());
+        }
+        const cmdEl = $('#cmd');
+        if (cmdEl)
+            cmdEl.value = ui.cmdDrafts.get(cmdDraftKey()) ?? '';
         if (Number.isFinite(bm.liveT) && bm.liveT > t0) {
             player.setTime(bm.liveT);
             ui.liveT = bm.liveT;
@@ -448,6 +581,7 @@ export async function mountConsole(app) {
             for (const o of talon.state(bm.liveT).open)
                 ui.seen.add(o.item.id);
         }
+        keys.clear();
         if (restored.length)
             toast(`Returned to live · your ${restored.length} decision${restored.length === 1 ? ' is' : 's are'} on the record.`);
     }
@@ -473,6 +607,71 @@ export async function mountConsole(app) {
     const INCIDENT_GROUPS = new Set(['firePerimeter', 'evacZones', 'routes', 'detections', 'suppression', 'headAxis', 'authority', 'planDraft', 'staging']);
     /** Calm (no-incident) mode: the widgets dock as a left column instead of a bottom row. */
     const isCalm = (ps) => !ps.layers.some((l) => INCIDENT_GROUPS.has(l.group));
+    const isWideSplit = () => ui.panel && ui.wideSplit && innerWidth >= 1680;
+    const canCoexistDeckAndPanel = () => innerWidth >= 1280 && !isWideSplit();
+    const isResponding = () => !!ui.dissent || !!document.activeElement?.closest('#cmd, #dissentText, #cards .opt, #cards .coa-tile, #cards .coa-tog') || (!!ui.lockedFocusId && ui.coaToggled.has(ui.lockedFocusId));
+    function captureDeckScroll() {
+        const dp = $('#deckPanel');
+        const cat = dp && !dp.hidden ? (dp.dataset.w?.split('|')[0] ?? ui.deckPanel) : null;
+        if (!dp || !cat)
+            return;
+        const prev = ui.deckMemory.get(cat) ?? { scroll: [] };
+        prev.scroll = [...dp.querySelectorAll('.wbody')].map((b) => b.scrollTop);
+        const activeRow = dp.contains(document.activeElement) ? document.activeElement.closest('[data-unit], [data-layer]') : null;
+        if (activeRow?.dataset.unit)
+            prev.focusSel = `[data-unit="${activeRow.dataset.unit}"]`;
+        ui.deckMemory.set(cat, prev);
+    }
+    function saveAndYieldDeck() {
+        if (!ui.deckPanel)
+            return;
+        captureDeckScroll();
+        ui.savedDeckCat = ui.deckPanel;
+        ui.deckPanel = null;
+    }
+    function restoreYieldedDeck() {
+        if (!ui.savedDeckCat || ui.deckPanel)
+            return;
+        ui.deckPanel = ui.savedDeckCat;
+        ui.savedDeckCat = null;
+        keys.delete('deck');
+    }
+    function syncCardsSlot() {
+        const cardsEl = $('#cards');
+        const wstageEl = $('#wstage');
+        const panelEl = $('#panel');
+        if (!cardsEl || !wstageEl || !panelEl)
+            return;
+        const targetParent = isWideSplit() ? app : wstageEl;
+        if (cardsEl.parentElement === targetParent)
+            return;
+        const active = document.activeElement;
+        const ta = document.getElementById('dissentText');
+        const wasInCards = !!active && cardsEl.contains(active);
+        const wasTa = active === ta;
+        const selStart = ta?.selectionStart ?? null;
+        const selEnd = ta?.selectionEnd ?? null;
+        const selDir = ta?.selectionDirection ?? 'none';
+        const taScroll = ta?.scrollTop ?? 0;
+        const cardsScroll = cardsEl.scrollTop;
+        const wstageScroll = wstageEl.scrollTop;
+        if (targetParent === app)
+            app.insertBefore(cardsEl, panelEl);
+        else
+            wstageEl.prepend(cardsEl);
+        cardsEl.scrollTop = cardsScroll;
+        wstageEl.scrollTop = wstageScroll;
+        if (ta)
+            ta.scrollTop = taScroll;
+        if (wasTa && ta) {
+            ta.focus({ preventScroll: true });
+            if (selStart !== null && selEnd !== null)
+                ta.setSelectionRange(selStart, selEnd, selDir);
+        }
+        else if (wasInCards && active && cardsEl.contains(active)) {
+            active.focus({ preventScroll: true });
+        }
+    }
     function render() {
         if (!player)
             return;
@@ -487,6 +686,18 @@ export async function mountConsole(app) {
             ui.endNudged = true;
             toast('Initial attack complete — the record is ready. Review (R) for the after-action brief.');
         }
+        if (ui.panel && ui.deckPanel && !canCoexistDeckAndPanel()) {
+            saveAndYieldDeck();
+        }
+        else if (!ui.panel && ui.savedDeckCat) {
+            restoreYieldedDeck();
+        }
+        if (ui.panel && innerWidth < 1180 && ui.sel && !ui.deckPanel)
+            ui.sel = null;
+        app.classList.toggle('calm', isCalm(ps));
+        app.classList.toggle('panel-open', ui.panel);
+        app.classList.toggle('wide-split', isWideSplit());
+        syncCardsSlot();
         renderTopbar(ps, ts);
         renderRail(ts);
         renderCards(ps, ts);
@@ -496,18 +707,59 @@ export async function mountConsole(app) {
         renderInspector(ps);
         renderAttention(ts);
         updateCountdowns(ps);
-        // The TALON dock is persistent — the map's right inset follows it from updateInsets,
-        // so the decision lane never needs a displacement transform.
-        // micro-fix M3: the transient inspector yields the top-left to the dock on
-        // laptop widths — at ≤1360 both open would squeeze the map between two glass walls
-        if (ui.panel && innerWidth <= 1360 && ui.sel)
-            ui.sel = null;
-        app.classList.toggle('calm', isCalm(ps));
-        app.classList.toggle('panel-open', ui.panel);
         updateInsets();
+        positionInspector();
     }
     const isPast = () => !ui.review && player.getTime() < ui.liveT - 0.05;
-    const canDecide = () => !ui.review && !isPast();
+    const canDecide = () => !ui.review && !ui.recordMode && !isPast();
+    function isBlockingChromeOpen() {
+        const overlay = $('#overlay');
+        const probe = $('#mapProbe');
+        return !!ui.pop || ((overlay?.childElementCount ?? 0) > 0) || !!(probe && !probe.hidden);
+    }
+    function isCardsSurfaceVisible() {
+        const layoutShowsCards = !ui.panel || (ui.tab !== 'review' && (isWideSplit() || (ui.tab === 'now' && !ui.threadExpanded)));
+        const c = $('#cards');
+        return layoutShowsCards && !!c && !c.hidden && c.childElementCount > 0 && !isBlockingChromeOpen() && !ui.dissent;
+    }
+    function isElementVisiblyActionable(btn) {
+        if (!btn || btn.disabled)
+            return false;
+        if (btn.getClientRects().length === 0)
+            return false;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0)
+            return false;
+        let clipLeft = 0;
+        let clipRight = window.innerWidth;
+        let clipTop = 0;
+        let clipBottom = window.innerHeight;
+        let cur = btn.parentElement;
+        while (cur && cur !== document.documentElement) {
+            const cs = getComputedStyle(cur);
+            const ov = cs.overflow;
+            const ovx = cs.overflowX;
+            const ovy = cs.overflowY;
+            if (ov === 'hidden' || ov === 'clip' || ov === 'auto' || ov === 'scroll' ||
+                ovx === 'hidden' || ovx === 'clip' || ovx === 'auto' || ovx === 'scroll' ||
+                ovy === 'hidden' || ovy === 'clip' || ovy === 'auto' || ovy === 'scroll') {
+                const cr = cur.getBoundingClientRect();
+                clipLeft = Math.max(clipLeft, cr.left);
+                clipRight = Math.min(clipRight, cr.right);
+                clipTop = Math.max(clipTop, cr.top);
+                clipBottom = Math.min(clipBottom, cr.bottom);
+            }
+            cur = cur.parentElement;
+        }
+        if (rect.left < clipLeft - 2 ||
+            rect.right > clipRight + 2 ||
+            rect.top < clipTop - 2 ||
+            rect.bottom > clipBottom + 2) {
+            return false;
+        }
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return !!hit && btn.contains(hit);
+    }
     // ------------------------------------------------------------------ announcements: sound + toast for new asks/interrupts
     let audio = null;
     function chime(kind) {
@@ -556,9 +808,7 @@ export async function mountConsole(app) {
         const inc = ps.telemetry.incident;
         const wall = sit.meta.epoch ? player.wallClock(ps.t) : '';
         const mode = ui.recordMode ? 'record' : ui.review ? 'review' : isPast() ? 'past' : 'live';
-        // The gate bar's window starts when the gated plan was raised — same ends the card meta uses.
-        const gated = ts.open.find((o) => o.item.gate);
-        const mine = ts.open.filter((o) => !o.item.reraise).length;
+        const mine = ts.open.filter(o => !o.item.reraise).length;
         const gateOpen = !!ps.gate?.open;
         // P5 plan drift: armed the moment the measured ground truth outran the model.
         const corr = ts.log.find((e) => e.kind === 'correction');
@@ -567,9 +817,6 @@ export async function mountConsole(app) {
         // (e.g. an air attack inbound with a lower UAS floor) and the pill says so in amber.
         // Nothing is rendered that the data does not state.
         const tfr = sit.meta.tfr;
-        const tfrPill = tfr?.label
-            ? `<span class="chip needs" title="${esc(tfr.note ?? 'Airspace deconfliction: TALON holds UAS below the manned traffic floor inside the TFR')}">${esc(tfr.label)}</span>`
-            : `<span class="chip" title="Airspace deconfliction: UAS hold below 400 ft AGL inside the TFR; manned air attack has priority">TFR · DECONFLICTED &lt; 400′ AGL</span>`;
         const k = [ui.sit, inc?.value, inc?.level, ps.phase.id, gateOpen, Math.floor(ps.gate?.expires ?? 0), wall, mode, ui.pop, mine, ui.panel, ui.replay, ui.listening, ui.ai?.model ?? '', tfr?.label ?? '', ui.recordMode ? 'rec' : '', ui.bookmark ? `bm${fmtT(ui.bookmark.t)}` : '', drift];
         if (!changed('top', k))
             return;
@@ -578,43 +825,77 @@ export async function mountConsole(app) {
       <div class="brand">${BRAND}<span>SENTINEL</span></div><div class="vsep"></div>
       <button class="sitbtn" data-act="pop" data-pop="sit" aria-haspopup="menu" aria-expanded="${ui.pop === 'sit'}" title="Incidents"><span><b>${esc(sit.meta.title)} · ${esc(s.name)}</b><small>${esc(s.sid)} · ${esc(sit.meta.coords ?? '')} · Training exercise</small></span>${ic('down', 'sm')}</button>
       <button class="posture ${inc?.level ?? 'ok'}" data-act="pop" data-pop="arc" aria-haspopup="dialog" aria-expanded="${ui.pop === 'arc'}" title="Incident journey — what happened, what is pending. The operator follows the incident, not the process.">
-        <i class="dot"></i><b>${esc(ps.phase.name)}</b>${gateOpen ? `<span class="gatechip">GATE <span class="countdown" data-until="${ps.gate.expires}"${gated ? ` data-from="${gated.raisedAt}"` : ''}></span></span>` : ''}${drift ? '<span class="gatechip drift" title="Measured spread outran the model — the FT-02 IR pass found the cut early. The draft amendment addresses it.">PLAN DRIFT</span>' : ''}
+        <i class="dot"></i><b>${esc(ps.phase.name)}</b>${drift ? '<span class="gatechip drift" title="Measured spread outran the model — the FT-02 IR pass found the cut early. The draft amendment addresses it.">PLAN DRIFT</span>' : ''}
       </button>
-      ${tfrPill}
+
       ${ui.recordMode
-            ? `<button class="btn sm primary" data-act="return-live" title="P0 breakout live — the S-05 Encinal Canyon incident needs you">Back to S-05 live${ic('live', 'xs')}</button>`
+            ? `<button class="btn sm primary" data-act="return-live" title="P0 breakout live — the S-05 Encinal Canyon incident needs you">${ui.bookmark ? 'Back to S-05 live' : 'Open live incident'}${ic('live', 'xs')}</button>`
             : ui.bookmark
                 ? `<button class="chip bmchip" data-act="resume-record" title="Resume the bookmarked S-04 record review — the live incident stays put">${ic('timeline', 'xs')}${esc(ui.bookmark.label)} · ${fmtT(ui.bookmark.t)}</button>`
                 : ''}
       <div class="grow"></div>
+      ${tfr ? `<button class="btn ghost sm" data-act="pop" data-pop="authority" title="${esc(tfr.label)}">Airspace restriction</button>` : ''}
       ${ui.ai?.key ? `<span class="chip working" title="Live model · grounded in the situation, held by the truth guard, never executing">AI · ${esc(ui.ai.model)}</span>` : ''}
-      <div class="clock" title="Scene time · wall clock"><span class="live ${mode === 'record' ? 'review' : mode}" ${mode !== 'live' ? `title="Read-only record · the live head is ${fmtT(ui.liveT)} — decisions happen only at live"` : ''}>${mode === 'live' ? 'LIVE' : mode === 'record' ? 'REPLAY' : mode === 'review' ? 'REVIEW' : 'VIEWING'}</span><b>${fmtT(ps.t)}</b><span>${esc(wall)}</span></div>
+      <div class="clock" title="Scene time · wall clock"><span class="live ${mode === 'record' ? 'review' : mode}" ${mode !== 'live' ? `title="Read-only record · the live head is ${fmtT(ui.liveT)} — decisions happen only at live"` : ''}>${mode === 'live' ? 'LIVE' : mode === 'record' ? 'REPLAY' : mode === 'review' ? 'REVIEW' : 'VIEWING'}</span><b>${fmtT(ps.t)}</b><span class="clock-wall">${esc(wall)}</span></div>
       <div class="op" title="Operator on authority"><i class="dot done"></i><b>A. Rao</b><span>Auth</span></div>
-      ${mode === 'past' ? `<button class="btn sm" data-act="golive">${ic('live', 'xs')}Back to live</button>` : ''}
-      <button class="btn sm ghost top-sim" data-act="pop" data-pop="dev" aria-expanded="${ui.pop === 'dev'}" title="Exercise simulator &amp; phase harness (\`)">Sim</button>
-      <button class="btn icon ghost" data-act="scrub" aria-pressed="${ui.replay}" aria-label="Incident timeline" title="Incident timeline (scrub, replay)">${ic('timeline')}</button>
-      ${mode === 'record' ? '' : `<button class="btn ${ui.review ? 'primary' : 'ghost'}" data-act="review" aria-pressed="${ui.review}" title="After-action review (R)">${ic('review')}<span>${ui.review ? 'Exit review' : 'Review'}</span></button>`}
-      <button class="btn icon ghost" data-act="pop" data-pop="authority" aria-pressed="${ui.pop === 'authority'}" aria-label="What TALON may do" title="Authority · standing orders &amp; command bridge">${ic('shield')}</button>
-      <button class="btn icon ghost" data-act="pop" data-pop="settings" aria-pressed="${ui.pop === 'settings'}" aria-label="Settings" title="Settings · theme &amp; live model">${ic(themeMode() === 'daylight' ? 'sun' : 'gear')}</button>
-      <button class="btn icon ghost" data-act="keys" aria-label="Keyboard shortcuts (?)" title="Keyboard shortcuts (?)">${ic('help')}</button>`;
+      ${mode === 'past' ? `<button class="btn sm" data-act="golive">${ic('live', 'xs')}Back to live</button>` : mode === 'review' ? `<button class="btn sm" data-act="review" title="Exit after-action review (R)">Exit review (R)</button>` : ''}
+      <button class="btn ghost" data-act="pop" data-pop="watch" aria-expanded="${ui.pop === 'watch'}">Watch menu ${ic('down', 'sm')}</button>`;
     }
     // ------------------------------------------------------------------ edge rail (getone.one minimal obsidian capsule):
     // 1. Top: TALON dot-matrix orb  2. Middle: dynamic sub-agents (working/needs only)  3. Bottom: ambient voice mic
+    function cutHazardState(ps, ts) {
+        const live = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        const cutLog = ts.log.find((e) => /Projected cut time elapsed|Rd is cut/i.test(e.title));
+        const cutElapsed = !!cutLog;
+        const cutAt = cutLog ? fmtT(cutLog.t) : null;
+        let projectedCutAt = null;
+        for (const e of ts.log)
+            for (const ev of e.evidence ?? []) {
+                const m = /(?:New|Projected) cut ·\s*(.+)$/.exec(ev.label);
+                if (m)
+                    projectedCutAt = m[1];
+            }
+        for (const o of ts.open)
+            for (const ev of o.item.evidence ?? []) {
+                const m = /(?:New|Projected) cut ·\s*(.+)$/.exec(ev.label);
+                if (m)
+                    projectedCutAt = m[1];
+            }
+        const cutLayer = ps.layers.find((l) => l.id === 'cut-marker') ?? ps.layers.find((l) => l.id === 'route-a-cut');
+        if (!projectedCutAt && cutLayer?.name) {
+            const m = /T\+\d+:\d+/.exec(cutLayer.name);
+            if (m)
+                projectedCutAt = m[0];
+        }
+        const corrLog = ts.log.find((e) => e.kind === 'correction');
+        const eventT = cutElapsed ? (cutLog?.t ?? ps.t) : (corrLog?.t ?? cutLayer?.since ?? ps.t);
+        const eventKey = cutElapsed ? 'route-a-cut-elapsed' : 'route-a-cut-projected';
+        const revision = `${cutElapsed ? (cutAt ?? 'elapsed') : (projectedCutAt ?? 'corr')}|${ps.primary ?? 'route-a'}|v${ps.planVersion}|${ps.revisionOutcome}`;
+        const label = cutElapsed
+            ? 'Route A cut forecast elapsed · ground check pending'
+            : `Route A cut projected${projectedCutAt ? ` (${projectedCutAt})` : ''} · unconfirmed`;
+        const acked = live && ui.hazardAcks.some((a) => a.runId === ui.runId && a.sitId === ui.sit && a.eventKey === eventKey && a.revision === revision);
+        return { live, cutElapsed, cutAt, projectedCutAt, eventT, eventKey, revision, label, acked, pending: live && !acked };
+    }
     function renderRail(ts) {
         const mine = ts.open.filter((o) => !o.item.reraise).length;
-        const cutPending = !ui.cutAcked && engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        const cutPending = cutHazardState(player.getState(), ts).pending;
         const waiting = mine + (cutPending ? 1 : 0);
         const active = ts.agents.filter((a) => a.status === 'working' || a.status === 'needs');
         const orbMood = ui.listening ? 'listening' : ts.mood === 'calm' && active.some((a) => a.status === 'working') ? 'working' : ts.mood;
-        const k = [active.map((a) => `${a.id}:${a.status}:${a.line}`), waiting, ui.panel, ui.pop, ui.listening, ts.budget.used, ui.micMuted];
+        const k = [active.map((a) => `${a.id}:${a.status}:${a.line}`), waiting, ui.panel, ui.pop, orbMood, ui.listening, ts.budget.used, ui.micMuted];
         if (!changed('rail', k))
             return;
-        $('#rail').innerHTML = `
-      <button class="rbtn face${waiting ? ' attn' : ''}" data-act="panel" aria-pressed="${ui.panel}" aria-label="TALON chat (T)" data-tip="TALON|thread · log · review (T)">${mascot(orbMood)}${waiting ? `<span class="badge">${waiting}</span>` : ''}${!ui.panel ? `<span class="pips" aria-hidden="true">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>
+        const rail = $('#rail');
+        const focused = rail.contains(document.activeElement) ? document.activeElement.dataset.act : undefined;
+        rail.innerHTML = `
+      <button class="rbtn face${waiting ? ' attn' : ''}" data-act="panel" aria-pressed="${ui.panel}" aria-expanded="${ui.panel}" aria-controls="panel" aria-label="TALON chat (T)" data-tip="TALON|thread · log · review (T)">${mascot(orbMood)}${waiting ? `<span class="badge">${waiting}</span>` : ''}${!ui.panel ? `<span class="pips" aria-hidden="true">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>
       ${active.length ? `<button class="statuspill" data-act="pop" data-pop="agents" aria-haspopup="menu" aria-expanded="${ui.pop === 'agents'}" aria-label="TALON agents — ${waiting ? `${waiting} need${waiting > 1 ? '' : 's'} you` : 'working'}">
         ${active.map((a) => `<span class="adot" data-tip="${esc(a.name)} · ${a.status === 'needs' ? 'needs you' : a.status}|${esc(a.line)}"><i class="dot ${a.status}"></i></span>`).join('')}
       </button>` : ''}
       <button class="rbtn mic${ui.micMuted && !ui.listening ? ' muted' : ''}" data-act="mic" aria-pressed="${ui.listening}" aria-label="${ui.micMuted ? 'Mic muted — click to put TALON on the net' : ui.listening ? 'Transmitting — TALON ducked' : 'TALON on the net — click to mute, V to transmit'}" data-tip="${ui.listening ? 'Transmitting|TALON ducked' : ui.micMuted ? 'Mic muted|[M] or click to un-mute' : 'On the net|click to mute · V to transmit'}">${ic('mic')}</button>`;
+        if (focused)
+            (rail.querySelector(`[data-act="${focused}"]`) ?? rail.querySelector('.face'))?.focus({ preventScroll: true });
     }
     // ------------------------------------------------------------------ TALON chat (the persistent right dock — the map's inset follows it)
     function renderChat(ps, ts) {
@@ -629,18 +910,36 @@ export async function mountConsole(app) {
         const mine = ts.open.filter((o) => !o.item.reraise);
         // The derived road-cut card is a real pending item the operator must ACK — count it,
         // or the dock says "nothing needs you" under a red alert card (critique 2026-11-11).
-        const cutPending = !ui.cutAcked && engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        const cutPending = cutHazardState(ps, ts).pending;
         const waiting = mine.length + (cutPending ? 1 : 0);
-        const head = [ts.mood, ui.listening, waiting, ts.agents.filter((a) => a.status === 'working').length, ts.budget, ui.tab, ui.hoverEv ? 1 : 0, ui.review, ui.panel];
+        const folded = ui.panel && (ui.tab === 'review' || (!isWideSplit() && (ui.tab !== 'now' || ui.threadExpanded)));
+        const wideCap = innerWidth >= 1680;
+        const head = [ts.mood, ui.listening, waiting, ts.agents.filter((a) => a.status === 'working').length, ts.budget, ui.tab, ui.hoverEv ? 1 : 0, ui.review, ui.panel, folded, ui.wideSplit, wideCap];
         if (changed('phead', head)) {
             const working = ts.agents.filter((a) => a.status === 'working').length;
             const orbMood = ui.listening ? 'listening' : ts.mood === 'calm' && working ? 'working' : ts.mood;
-            const line = ui.review ? 'After-action review · read-only' : waiting ? `${waiting} need${waiting > 1 ? '' : 's'} you · cards on the map` : working ? `${working} agent${working > 1 ? 's' : ''} working · nothing needs you` : 'Watching · nothing needs you';
+            const line = ui.review ? 'After-action review · read-only' : waiting ? `${waiting} need${waiting > 1 ? '' : 's'} you` : working ? `${working} agent${working > 1 ? 's' : ''} working · nothing needs you` : 'Watching · nothing needs you';
             $('#phead').innerHTML = `${mascot(orbMood, 'talonFaceMain')}
         <div><h1>TALON</h1><div class="line">${waiting ? '<i class="dot needs"></i>' : working ? '<i class="dot working"></i>' : '<i class="dot done"></i>'}${esc(line)}${cadenceHtml(ts.mood, ui.listening)}</div></div>
         <div class="budget" title="Interrupt budget: at most ${ts.budget.max} per ${ts.budget.windowMin} min (ISA-18.2). Over budget, TALON holds an interrupt to an ask and logs it. Life-safety interrupts are exempt and always come through."><div class="pips">${Array.from({ length: ts.budget.max }, (_, i) => `<i class="${i < ts.budget.used ? 'on' : ''}"></i>`).join('')}</div><small>Interrupts ${ts.budget.used}/${ts.budget.max} · ${ts.budget.windowMin} min</small></div>
         <button class="btn icon sm ghost pheadtoggle" data-act="panel" aria-expanded="${ui.panel}" aria-label="${ui.panel ? 'Collapse TALON panel' : 'Expand TALON panel'} (T)" title="${ui.panel ? 'Collapse' : 'Expand'} (T)">${ic(ui.panel ? 'down' : 'up', 'sm')}</button>`;
-            $('#ptabs').innerHTML = ['now', 'log', 'review'].map((t) => `<button role="tab" aria-selected="${ui.tab === t}" data-act="tab" data-tab="${t}">${t === 'now' ? 'Thread' : t === 'log' ? 'Log' : 'Review'}</button>`).join('');
+            $('#ptabs').innerHTML = `<div class="ptab-group" role="tablist" aria-label="TALON views">${['now', 'log', 'review'].map((t) => {
+                const label = t === 'now' ? 'Thread' : t === 'log' ? 'Log' : ui.review ? 'Review' : 'Summary';
+                const tip = t === 'review' && !ui.review ? ' title="Live incident summary &amp; evidence export (read-only)"' : '';
+                return `<button role="tab" aria-selected="${ui.tab === t}" data-act="tab" data-tab="${t}"${tip}>${label}</button>`;
+            }).join('')}</div>${wideCap ? `<button type="button" class="ptab-split" data-act="widesplit" aria-pressed="${ui.wideSplit}" title="Split cards beside conversation on wide displays">Pin dual</button>` : ''}`;
+        }
+        const cardsEl = $('#cards');
+        cardsEl.hidden = folded;
+        renderUrgentStrip(ps, ts, mine, cutPending, folded);
+        const decidingNow = ui.panel && ui.tab === 'now' && !ui.threadExpanded && mine.length > 0;
+        const suggestEl = $('#suggest');
+        if (suggestEl)
+            suggestEl.hidden = decidingNow && !ui.suggestOpen;
+        const suggestBtn = $('#composer [data-act="suggest-toggle"]');
+        if (suggestBtn) {
+            suggestBtn.hidden = !decidingNow;
+            suggestBtn.setAttribute('aria-expanded', String(decidingNow ? ui.suggestOpen : true));
         }
         // The header is cheap and always rendered (the chat card keeps its identity when closed);
         // the body only renders while open.
@@ -659,6 +958,40 @@ export async function mountConsole(app) {
         if (b && b.textContent !== basis)
             b.textContent = basis;
     }
+    function renderUrgentStrip(ps, ts, mine, cutPending, folded) {
+        const strip = $('#urgentStrip');
+        if (!strip)
+            return;
+        const focus = focusItem(mine);
+        const unifiedOpen = ui.panel && !isWideSplit();
+        const preemptDeferred = !!(focus && mine[0] && mine[0].item.id !== focus.item.id && (mine[0].item.level === 'interrupt' || mine[0].raisedAt > focus.raisedAt));
+        const queued = mine.filter((o) => o !== focus).slice(0, 2);
+        const gateVisible = folded && (!!focus || cutPending || mine.length > 0);
+        const queueInStrip = unifiedOpen && !folded && queued.length > 0;
+        const show = ui.panel && (preemptDeferred || gateVisible || queueInStrip);
+        const sk = [show, preemptDeferred, mine[0]?.item.id ?? '', focus?.item.id ?? '', focus?.closesAt ?? 0, folded, ui.tab, ui.threadExpanded, cutPending, queued.map((o) => `${o.item.id}:${o.closesAt}`).join(','), ps.primary ?? '', canDecide(), mine.length];
+        if (!changed('ustrip', sk))
+            return;
+        strip.hidden = !show;
+        if (!show)
+            return void (strip.innerHTML = '');
+        const parts = [];
+        if (preemptDeferred && mine[0]) {
+            parts.push(`<div class="ustrip-alert" role="alert"><i class="dot critical"></i><div class="ustrip-msg"><b>URGENT · ${esc(talon.text(mine[0].item.title, ps.t))}</b><small>Current [1-3] choice stays locked until you switch or respond</small></div><button type="button" class="btn sm primary" data-act="focusurgent" data-item="${mine[0].item.id}">Focus alert</button></div>`);
+        }
+        if (gateVisible) {
+            const label = focus ? talon.text(focus.item.title, ps.t) : cutPending ? 'Route A projection alert' : 'Pending decision';
+            const routeTag = focus?.item.compare ? ` · ${ps.primary === 'route-b' ? 'Route B' : 'Route A'} selected` : '';
+            const until = focus ? (Number.isFinite(focus.closesAt) ? focus.closesAt : focus.expiresAt ?? 0) : 0;
+            parts.push(`<div class="ustrip-gate"><i class="dot ${focus?.item.level === 'interrupt' || cutPending ? 'critical' : 'needs'}"></i><div class="ustrip-msg"><b>${esc(label)}${esc(routeTag)}</b>${until ? `<span class="countdown" data-until="${until}"></span>` : ''}${mine.length > 1 ? `<small>+${mine.length - 1} more waiting</small>` : ''}</div><button type="button" class="btn sm" data-act="focusgate">Focus decision</button></div>`);
+        }
+        if (queueInStrip) {
+            const locked = mine[0].item.level === 'interrupt';
+            const dead = locked || !canDecide();
+            parts.push(`<div class="ustrip-queue"><div class="ustrip-qhead"><span class="caps">Waiting · ${mine.length - 1}</span>${locked ? `<span class="caps" style="color:var(--critical);letter-spacing:.04em">Locked by P0</span>` : ''}</div><div class="ustrip-qrows">${queued.map((o, i) => `<button type="button" class="row ustrip-q" data-act="promote" data-item="${o.item.id}" ${dead ? 'disabled' : ''} aria-label="Bring ${esc(talon.text(o.item.title, ps.t))} to the focus card"><i class="dot needs"></i><span class="uq-title"><b>${esc(talon.text(o.item.title, ps.t))}</b></span><span class="countdown" data-until="${Number.isFinite(o.closesAt) ? o.closesAt : o.expiresAt ?? 0}"></span><span class="kbd" aria-hidden="true">Alt+${i + 1}</span></button>`).join('')}</div></div>`);
+        }
+        strip.innerHTML = parts.join('');
+    }
     function confBars(c) {
         const n = c === 'high' ? 3 : c === 'moderate' ? 2 : c === 'low' ? 1 : 0;
         return n ? `<span class="conf" title="Confidence: ${c}">${[0, 1, 2].map((i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}<span>${c}</span></span>` : '';
@@ -666,127 +999,153 @@ export async function mountConsole(app) {
     function evChips(ev, scope = '') {
         if (!ev?.length)
             return '';
-        return `<div class="evid" aria-label="Evidence on the map">${ev.map((e, i) => `<button class="chip talon" data-ev="${scope}|${i}" data-act="evfocus">${esc(e.label)}</button>`).join('')}</div>`;
+        const t = player?.getTime?.() ?? 0;
+        return `<div class="evid" aria-label="Evidence on the map">${ev.map((e, i) => `<button class="chip talon" data-ev="${scope}|${i}" data-act="evfocus">${esc(talon.text(e.label, t))}</button>`).join('')}</div>`;
     }
-    /** F2: which open item holds the focus card. A P0 life-safety interrupt always preempts;
-     *  otherwise the operator's promoted pick (ui.cardFocus) wins while it stays open. */
+    /** F2 + P0 safety: which open item holds the focus card. While the operator is actively
+     *  typing, writing dissent, or comparing routes, keep the active [1-3] card locked so
+     *  an incoming item cannot silently change what a hotkey executes. */
     function focusItem(mine) {
-        if (!mine.length)
+        if (!mine.length) {
+            ui.lockedFocusId = null;
             return null;
-        if (mine[0].item.level !== 'interrupt' && mine.some((o) => o.item.id === ui.cardFocus))
-            return mine.find((o) => o.item.id === ui.cardFocus);
-        return mine[0];
-    }
-    /** G4: the T+89 revision delta, computed from the data (the two cut times in the evidence
-     *  labels), falling back to the model-error metric the correction already carries. */
-    function correctionDelta(it) {
-        const times = (it.evidence ?? []).map((e) => /T\+?(\d{1,2}):(\d{2})/.exec(e.label)).filter((m) => !!m);
-        if (times.length === 2) {
-            const mins = times.map((m) => Number(m[1]) * 60 + Number(m[2]));
-            const d = Math.max(...mins) - Math.min(...mins);
-            if (d > 0)
-                return `Δ −${d} MIN TO ROAD IMPACT`;
         }
-        return it.metric?.errorMin ? `Δ −${it.metric.errorMin} MIN TO ROAD IMPACT` : null;
+        if (ui.lockedFocusId && mine.some((o) => o.item.id === ui.lockedFocusId) && isResponding()) {
+            return mine.find((o) => o.item.id === ui.lockedFocusId);
+        }
+        const pick = (mine[0].item.level !== 'interrupt' && mine.some((o) => o.item.id === ui.cardFocus))
+            ? mine.find((o) => o.item.id === ui.cardFocus)
+            : mine[0];
+        ui.lockedFocusId = pick.item.id;
+        return pick;
+    }
+    /** G4: lead with exact minute delta and both forecast timestamps beside the changed estimate. */
+    function correctionDetail(it) {
+        const eOld = (it.evidence ?? []).find((e) => /Earlier/i.test(e.label));
+        const eNew = (it.evidence ?? []).find((e) => /New cut/i.test(e.label));
+        const mOld = eOld ? /T\+?(\d{1,2}):(\d{2})/.exec(eOld.label) : null;
+        const mNew = eNew ? /T\+?(\d{1,2}):(\d{2})/.exec(eNew.label) : null;
+        if (mOld && mNew) {
+            const mo = Number(mOld[1]) * 60 + Number(mOld[2]);
+            const mn = Number(mNew[1]) * 60 + Number(mNew[2]);
+            const d = Math.max(1, mo - mn);
+            return {
+                headline: `Road impact projected ${d} min earlier`,
+                times: `Earlier T+${mOld[1]}:${mOld[2]} → Revised T+${mNew[1]}:${mNew[2]}`,
+            };
+        }
+        return {
+            headline: it.metric?.errorMin ? `Road impact projected ${it.metric.errorMin} min earlier` : 'Road impact projection revised',
+            times: null,
+        };
     }
     /** F1: the compact issued banner for the most recent statutory answer still inside its
      *  acknowledgement window. Derived from talon.issuedState — never stored — so scrubbing
      *  back past the answer un-issues it exactly. */
     function issuedCard(ps) {
-        const GRACE = 0.25; // scene-minutes the banner stands down after the ack resolves
+        const GRACE = 0.25; // scene-minutes the banner stands down after public issuance
         let best = null;
-        for (const it of talon.script.items) {
+        const items = [...talon.script.items];
+        for (const d of player.getDecisions(ps.t)) {
+            if (d.kind === 'answer' && d.item.startsWith('op_draft_')) {
+                const dyn = talon.item(d.item);
+                if (dyn)
+                    items.push(dyn);
+            }
+        }
+        for (const it of items) {
             if ((it.kind !== 'ask' && it.kind !== 'proposal') || it.reraise)
                 continue;
             const s = talon.issuedState(it.id, ps.t);
             if (!s)
                 continue;
-            if (ps.t > (s.ackAt ?? s.at + 0.5) + GRACE)
+            const tail = Math.max(s.ackAt ?? s.at + 0.5, s.issuedAt ?? 0);
+            if (ps.t > tail + GRACE)
                 continue;
             if (!best || s.at > best.s.at)
-                best = { s, resolved: s.ackAt !== null && ps.t >= s.ackAt };
+                best = { s, resolved: s.ackOccurred, pubIssued: s.issuedOccurred };
         }
         if (!best)
             return '';
-        const { s, resolved } = best;
-        const status = resolved
-            ? `<span class="chip ok" title="Closed loop (ADR-3): the receiving authority confirmed receipt on the record">✓ ${esc(s.by)} acknowledged</span>`
-            : s.ackAt !== null
-                ? `<span class="ackcount" data-ack-at="${s.ackAt}" style="font:var(--fw-semibold) var(--fs-caption)/1 var(--font-mono);font-variant-numeric:tabular-nums;color:var(--needs);letter-spacing:.02em" title="Closed loop (ADR-3): the receiving authority acknowledges on the record · scene time"></span>`
-                : `<span class="caps" style="font-size:var(--fs-micro)" title="The requisition is on the record; no scripted receipt exists in the situation data">receipt pending</span>`;
-        return `<article class="card issued" aria-live="polite" style="border-color:color-mix(in srgb, var(--done) 35%, var(--border))">
-      <div class="meta"><i class="dot ${resolved ? 'done' : 'needs'}"></i><span class="caps">Order issued · REQ → ${esc(s.by)}</span><span class="grow"></span>${status}</div>
-      <h2>${esc(s.label)}</h2></article>`;
+        const { s, resolved, pubIssued } = best;
+        const routeTag = s.hasRoutes ? (s.route === 'route-b' ? 'Route B' : s.route === 'route-a' ? 'Route A' : (s.route ?? '')) : '';
+        const cleanLabel = s.label.replace(/\?$/, '');
+        const verTag = s.hasRoutes ? `P-1 v${s.version ?? 1}${routeTag ? ` · ${routeTag}` : ''}` : cleanLabel;
+        const headline = s.hasRoutes
+            ? (pubIssued ? `Public alert issued · ${verTag}` : resolved ? `Agency receipt confirmed · ${verTag}` : `Local authorization · ${verTag}`)
+            : (pubIssued ? `CAD report sent · ${verTag}` : resolved ? `Agency receipt confirmed · ${verTag}` : `Local authorization · ${verTag}`);
+        const status = pubIssued
+            ? `<span class="chip ok" title="Closed loop: receiving authority acknowledged and ${s.hasRoutes ? 'public alert issued' : 'report dispatched'}">✓ ${esc(s.by)} · ${s.hasRoutes ? 'Public alert issued' : 'Report sent'}</span>`
+            : resolved
+                ? `<span class="chip ok" title="Closed loop (ADR-3): the receiving authority confirmed receipt on the record">✓ ${esc(s.by)} received request</span>`
+                : s.ackAt !== null
+                    ? `<span class="ackcount" data-ack-at="${s.ackAt}" style="font:var(--fw-semibold) var(--fs-caption)/1 var(--font-mono);font-variant-numeric:tabular-nums;color:var(--needs);letter-spacing:.02em" title="Local authorization recorded — awaiting receiving authority receipt · scene time"></span>`
+                    : `<span class="caps" style="font-size:var(--fs-micro)" title="The requisition is on the record; awaiting receipt (${s.hasRoutes ? 'no public alert sent without receipt' : 'awaiting confirmation'})">awaiting receipt${s.hasRoutes ? ' · no alert sent' : ''}</span>`;
+        return `<article class="card issued" aria-live="polite" style="border-color:color-mix(in srgb, ${pubIssued || resolved ? 'var(--done)' : 'var(--needs)'} 35%, var(--border))">
+      <div class="meta"><i class="dot ${pubIssued || resolved ? 'done' : 'needs'}"></i><span class="caps">Request → ${esc(s.by)}</span><span class="grow"></span>${status}</div>
+      <h2>${esc(headline)}</h2></article>`;
     }
-    /** Phase 2: 89% Historical Risk Radial Arc Gauge for the 90s Verification Sprint card. */
-    function sprintGaugeHtml(sitId, it) {
-        if (it.id !== 'detect')
-            return '';
-        const meta = {
-            'wui-breakout': { pct: 89, tone: 'var(--critical)', trig: 'S-7 Thermal Mast', trigTag: 'LWIR SENSOR + GOES-18', uav: 'FT-01 · EO/IR + FT-02 · LiDAR', uavTag: '90S SPRINT' },
-            contain: { pct: 74, tone: 'var(--needs)', trig: 'S-7 Thermal Mast', trigTag: 'LWIR + CAD MATCH', uav: 'FT-01 · EO/IR Recon', uavTag: '90S SPRINT' },
-            'small-incident': { pct: 42, tone: 'var(--needs)', trig: 'Coastal Thermal Mast', trigTag: 'LWIR SENSOR', uav: 'FT-01 · EO/IR Sweep', uavTag: '90S SPRINT' },
-            falsepos: { pct: 28, tone: 'var(--working)', trig: 'Thermal Mast + Registry', trigTag: 'PLOT AU-2214', uav: 'FT-01 · EO Visual Check', uavTag: '90S SPRINT' },
-        };
-        const cfg = meta[sitId] ?? meta['wui-breakout'];
-        const circ = 2 * Math.PI * 27;
-        const dash = ((cfg.pct / 100) * circ).toFixed(1);
-        return `<div class="sprint-well">
-      <div class="sprint-grid">
-        <svg class="risk-gauge" viewBox="0 0 72 72" width="64" height="64" role="img" aria-label="${cfg.pct}% historical breakout risk correlation">
-          <circle class="rg-track" cx="36" cy="36" r="27" fill="none" stroke-width="5.5"/>
-          <circle class="rg-arc" cx="36" cy="36" r="27" fill="none" stroke-width="5.5" style="stroke:${cfg.tone};stroke-dasharray:${dash} ${circ.toFixed(1)}" stroke-linecap="round" transform="rotate(-90 36 36)"/>
-          <text class="rg-val" x="36" y="35" text-anchor="middle">${cfg.pct}%</text>
-          <text class="rg-lbl" x="36" y="47" text-anchor="middle">RISK</text>
-        </svg>
-        <div class="drone-pills">
-          <div class="dp-row"><b>${esc(cfg.trig)}</b><span class="dp-tag">${esc(cfg.trigTag)}</span></div>
-          <div class="dp-row"><b>${esc(cfg.uav)}</b><span class="dp-tag ok">${esc(cfg.uavTag)}</span></div>
-        </div>
-      </div>
-    </div>`;
-    }
-    /** Phase 2: Visual COA Comparison Bars + Statutory Gate with Household Exposure Segmented Strip. */
     function renderGate(it, ps, decide, coaShut) {
         let compare = '';
         if (it.compare) {
             const prim = ps.primary;
             const rows = it.compare.rows;
             const isEvac = it.compare.cols.some((c) => !!c.route);
+            let diffNote = '';
+            if (isEvac && it.compare.cols.length === 2 && rows.length >= 2) {
+                const cA = parseInt(rows[0].values[0] ?? '', 10);
+                const cB = parseInt(rows[0].values[1] ?? '', 10);
+                const hA = parseInt(rows[1].values[0] ?? '', 10);
+                const hB = parseInt(rows[1].values[1] ?? '', 10);
+                if (Number.isFinite(cA) && Number.isFinite(cB) && Number.isFinite(hA) && Number.isFinite(hB)) {
+                    const dm = Math.abs(cB - cA);
+                    const dh = Math.abs(hA - hB);
+                    diffNote = prim === 'route-b'
+                        ? `B adds ${dm} modeled min and routes ${dh} fewer homes through the hairpin.`
+                        : `A saves ${dm} modeled min; B routes ${dh} fewer homes through the hairpin.`;
+                }
+            }
+            const briefRows = isEvac ? it.compare.cols.map((c, idx) => {
+                const rec = !!c.recommended;
+                const sel = prim === c.route;
+                const r0 = rows[0]?.values[idx] ?? '–';
+                const r1 = rows[1]?.values[idx] ?? '';
+                const name = c.route === 'route-b' ? 'Route B split' : 'Route A south';
+                return `<div class="coa-brief-row${sel ? ' sel' : ''}">
+          <span class="cb-name">${esc(name)}</span>
+          <span class="cb-stat">${esc(r0)} clear</span>
+          <span class="cb-stat">${esc(r1.replace(' homes', ' hairpin'))}</span>
+          <span class="cb-badges">${rec ? '<span class="coa-badge best" title="Model recommendation">REC</span>' : ''}${sel ? '<span class="coa-badge sel" title="Currently selected route">SEL</span>' : ''}</span>
+        </div>`;
+            }).join('') : '';
             const tiles = it.compare.cols.map((c, idx) => {
                 const rec = !!c.recommended;
                 const r0 = rows[0]?.values[idx] ?? '–';
                 const r1 = rows[1]?.values[idx] ?? '';
-                const fill = rec ? '0.82' : '0.44';
                 const bigLabel = isEvac ? 'to clear' : (rows[0]?.label.toLowerCase() ?? '');
-                const buffText = isEvac ? (rec ? '+17M BUFF' : '+0M TIGHT') : (rec ? 'RECOMMENDED' : 'ALTERNATE');
                 const subLeft = r1;
                 const shortSub = c.sub ? c.sub.replace(/^All south to\s+/i, '').replace(/^Upper canyon\s+/i, '') : '';
-                return `<button type="button" class="coa-tile hd${rec ? ' rec' : ''}" data-act="coa" data-route="${c.route ?? ''}" aria-pressed="${prim === c.route}" ${decide ? '' : 'disabled'}>
-          <div class="coa-top"><b>${rec ? '<i class="pick" title="TALON recommends"></i>' : ''}${esc(c.label)}${shortSub ? ` · ${esc(shortSub)}` : ''}</b><span class="coa-badge ${rec ? 'best' : 'alt'}">${rec ? 'BEST' : 'ALT'}</span></div>
+                const sel = prim === c.route;
+                return `<button type="button" class="coa-tile hd${rec ? ' rec' : ''}" data-act="coa" data-route="${c.route ?? ''}" aria-pressed="${sel}" ${decide ? '' : 'disabled'}>
+          <div class="coa-top"><b>${esc(c.label)}${shortSub ? ` · ${esc(shortSub)}` : ''}</b><span class="coa-badges">${rec ? '<span class="coa-badge best">REC</span>' : ''}${sel ? '<span class="coa-badge sel">SELECTED</span>' : (!rec ? '<span class="coa-badge alt">ALT</span>' : '')}</span></div>
           <div class="coa-big">${esc(r0)} <small>${esc(bigLabel)}</small></div>
-          <div class="vbar-track" aria-hidden="true"><div class="vbar-fill${rec ? '' : ' alt'}" style="--fill:${fill}"></div></div>
-          <div class="coa-sub"><span>${esc(subLeft)}</span><span class="coa-buff ${rec ? 'ok' : ''}">${esc(buffText)}</span></div>
+          <div class="coa-sub">${esc(subLeft)}</div>
         </button>`;
             }).join('');
             const detailRows = isEvac ? rows.slice(2) : rows.slice(2);
-            compare = `<button class="coa-tog" data-act="coatog" data-item="${it.id}" aria-expanded="${coaShut ? 'false' : 'true'}"><span>${coaShut ? 'Compare courses of action' : 'Hide COA comparison'}</span>${ic(coaShut ? 'down' : 'up', 'xs')}</button><div class="coa" role="group" aria-label="Courses of action">${timeLensHtml(ps)}<div class="coa-visual">${tiles}</div>${detailRows.map((r) => `<div class="rl">${esc(r.label)}</div>${r.values.map((v, i) => `<div class="v${r.best === i ? ' best' : ''}">${esc(v)}</div>`).join('')}`).join('')}</div>`;
+            compare = `${briefRows ? `<div class="coa-brief">${briefRows}${diffNote ? `<div class="coa-diff">${esc(diffNote)}</div>` : ''}</div>` : ''}
+      <button class="coa-tog" data-act="coatog" data-item="${it.id}" aria-expanded="${coaShut ? 'false' : 'true'}"><span>${coaShut ? 'Compare courses of action · horizons' : 'Hide COA table'}</span>${ic(coaShut ? 'down' : 'up', 'xs')}</button>
+      <div class="coa" role="group" aria-label="Courses of action">${timeLensHtml(ps)}<div class="coa-visual">${tiles}</div>${detailRows.map((r) => `<div class="rl">${esc(r.label)}</div>${r.values.map((v, i) => `<div class="v${r.best === i ? ' best' : ''}">${esc(v)}</div>`).join('')}`).join('')}</div>`;
         }
-        let exposureHtml = '';
-        const hhMatch = it.gate?.reach ? /(\d+)\s*\+\s*(\d+)\s*households/i.exec(it.gate.reach) : null;
-        if (hhMatch) {
-            const mand = Number(hhMatch[1]);
-            const warn = Number(hhMatch[2]);
-            const tot = mand + warn;
-            const mandFr = Math.max(18, Math.min(82, Math.round((mand / Math.max(1, tot)) * 100)));
-            const warnFr = 100 - mandFr;
-            exposureHtml = `<div class="exposure-strip" role="group" aria-label="Household exposure: ${mand} Mandatory, ${warn} Warning">
-        <div class="exp-head"><span><b>${tot}</b> Households</span><span class="exp-meta">${mand} Mandatory | ${warn} Warning</span></div>
-        <div class="exp-segbar" style="--exp-a:${mandFr}fr;--exp-b:${warnFr}fr" aria-hidden="true"><i class="mand"></i><i class="warn"></i></div>
-        <div class="exp-leg"><span><i class="exp-sw mand" aria-hidden="true"></i>${mand} Mandatory</span><span><i class="exp-sw warn" aria-hidden="true"></i>${warn} Warning</span></div>
-      </div>`;
-        }
-        const gate = it.gate ? `<div class="gate"><b>${esc(it.gate.label)}</b>${it.gate.reach ? `<span class="stakes" style="${STAKES_STYLE}">${esc(it.gate.reach)}</span>` : ''}${exposureHtml}${it.gate.check ? `<span class="check">${ic('check', 'xs')}${esc(it.gate.check)}</span>` : ''}${it.gate.fragility ? `<span class="fragility" title="The plan's own blind spot — what would invalidate it">⚠ Fragile if: ${esc(it.gate.fragility)}</span>` : ''}${(it.gate.owns || it.gate.reqs) ? `<span class="authsplit">${it.gate.owns ? `<span class="auth-pill owned" title="Executed directly under the fire side's own authority">OWNED · ${esc(it.gate.owns)}</span>` : ''}${it.gate.reqs ? `<span class="auth-pill req" title="Unified-command requisition — an external authority (Sheriff / OES) executes this part">REQ → ${esc(it.gate.reqs)}</span>` : ''}</span>` : ''}<span class="lapse">If it lapses: ${esc(it.gate.onExpire ?? 'nothing is sent')}</span></div>` : '';
+        const g = it.gate;
+        if (!g)
+            return { compare, gate: '' };
+        const gate = `<section class="gate" aria-label="${esc(g.label)}">
+      ${g.reach ? `<strong class="stakes">${esc(g.reach)}</strong>` : ''}
+      ${g.reqs || g.owns ? `<div class="gate-auth">${g.reqs ? `<span class="gate-auth-line req"><b>Request</b> · ${esc(g.reqs)}</span>` : ''}${g.owns ? `<span class="gate-auth-line owned"><b>Local on approval</b> · ${esc(g.owns)}</span>` : ''}</div>` : ''}
+      ${g.fragility ? `<span class="fragility">Assumption · ${esc(g.fragility)}</span>` : ''}
+      <span class="lapse">On expiry · ${esc(g.onExpire ?? 'Nothing is sent.')}</span>
+    </section>`;
         return { compare, gate };
     }
     function focusCard(o, ps, dSince = []) {
@@ -799,35 +1158,49 @@ export async function mountConsole(app) {
         const draftNow = ui.dissent?.item === it.id ? it.options?.find((x) => x.id === ui.dissent.option) : null;
         let coaShut = false;
         if (it.compare) {
-            const coaDefaultShut = innerHeight < 1000;
+            const coaDefaultShut = true;
             coaShut = draftNow ? true : (ui.coaToggled.has(it.id) ? !coaDefaultShut : coaDefaultShut);
             opts = opts.filter((x) => !x.toggle);
         }
         const { compare, gate } = renderGate(it, ps, decide, coaShut);
-        const sprint = sprintGaugeHtml(ui.sit, it);
-        const correction = it.kind === 'correction' ? correctionDelta(it) : null;
-        const modMeaBtn = it.kind === 'correction' && canDecide() && correction ? `<button class="chip modmea" data-act="modmea" aria-pressed="${ui.modMea}" title="Light both projections on the map: the superseded model (MOD) against the measured cut (MEA)">${ic('timeline', 'xs')}Compare on map · MOD vs MEA</button>` : '';
+        const corr = it.kind === 'correction' ? correctionDetail(it) : null;
+        const modMeaBtn = it.kind === 'correction' && canDecide() ? `<button class="chip modmea" data-act="modmea" aria-pressed="${ui.modMea}" title="Light both projections on the map: the superseded model (MOD) against the measured cut (MEA)">${ic('timeline', 'xs')}Compare on map · MOD vs MEA</button>` : '';
+        const recRoute = talon.recommendedRoute(it);
         const options = draftNow
             ? `<div class="dissent"><div><b>You're declining TALON's recommendation.</b><br><span style="color:var(--text-2)">Both positions go on the record verbatim: TALON's reasons and your words. A later re-raise can only cite new evidence, and goes to the Regional Duty Supervisor.</span></div>
-          <div class="dchips" role="group" aria-label="Doctrinal reason chips (Q / W / E)">${DISSENT_CHIPS.map(([key, text]) => `<button type="button" class="chip dchip" data-act="dissent-chip" data-text="${esc(text)}" title="Insert this reason"><span class="kbd">${key}</span>${esc(text)}</button>`).join('')}</div>
+          <div class="dchips" role="group" aria-label="Doctrinal reason chips">${DISSENT_CHIPS.map(([, text]) => `<button type="button" class="chip dchip" data-act="dissent-chip" data-text="${esc(text)}" title="Insert this reason">${esc(text)}</button>`).join('')}</div>
           <textarea id="dissentText" placeholder="Your reason, in your words (optional)" aria-label="Your reason"></textarea>
           <div class="row"><button class="btn ghost sm" data-act="dissent-cancel">Cancel</button><button class="btn primary sm" data-act="dissent-ok">Record: ${esc(draftNow.label)}</button></div></div>`
             : opts.length
-                ? `<div class="opts" role="group" aria-label="Your options">${opts.map((x, i) => `<button class="opt${x.recommended ? ' rec' : ''}" data-act="answer" data-item="${it.id}" data-opt="${x.id}" ${decide ? '' : 'disabled'}><span class="k">${i + 1}</span><b>${esc(x.label)}</b><span class="tag">${x.recommended ? 'Recommended' : ''}</span></button>`).join('')}</div>${decide ? '' : `<span class="caps" style="text-transform:none;letter-spacing:0">${ui.review ? 'Review is read-only.' : 'You are viewing the past. Go back to live to decide.'}</span>`}`
+                ? `<div class="opts" role="group" aria-label="Your options">${opts.map((x, i) => {
+                    const optIsRec = !!x.recommended && (!recRoute || ps.primary === recRoute);
+                    const optTag = optIsRec ? 'Model rec' : (x.effect?.kind === 'authorize' && recRoute && ps.primary !== recRoute ? 'Selected' : '');
+                    return `<button class="opt${optIsRec ? ' rec' : ''}${x.effect?.kind === 'authorize' || x.effect?.kind === 'approve' ? ' act-commit' : x.effect?.kind === 'reject' || x.id === 'reject' ? ' act-decline' : ''}" data-act="answer" data-item="${it.id}" data-opt="${x.id}" ${decide ? '' : `disabled title="${ui.review ? 'Review is read-only' : 'Switch back to Live to decide'}"`}><span class="k">${i + 1}</span><b>${esc(talon.text(x.label, t))}</b><span class="tag">${optTag}</span></button>`;
+                }).join('')}</div>${decide ? '' : `<span class="caps disabled-why" style="text-transform:none;letter-spacing:0">${ui.review ? 'Read-only review: return to Live to act.' : 'Viewing history: return to Live to act.'}</span>`}`
                 : `<span class="caps" style="text-transform:none;letter-spacing:0">Reported for awareness — no action requested. It is on the record.</span>`;
+        const rawWhyCached = ui.whyCache.get(it.id);
+        const whyCached = rawWhyCached && (!rawWhyCached.routeAtSend || !it.compare || rawWhyCached.routeAtSend === ps.primary) ? rawWhyCached : undefined;
+        const whyHtml = whyCached
+            ? `<div class="basis why-drawer"><span class="caps" style="color:var(--talon-ink)">Why · ${esc(whyCached.title)} (${fmtT(whyCached.raisedAt)})</span><ul>${whyCached.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>`
+            : '';
+        const kindLabel = it.milestone ? `${it.milestone} · ${it.kind === 'proposal' ? 'Proposed' : 'Needs you'}` : `${agent} · ${it.kind === 'proposal' ? 'Proposed' : 'Needs you'}`;
+        const hasDue = o.expiresAt !== null || Number.isFinite(o.closesAt);
+        const dueHtml = hasDue ? `<span class="due-slot"><span class="due-prefix">Due in </span><span class="countdown${crit ? ' stakes' : ''}" data-fmt="raw" data-until="${Number.isFinite(o.closesAt) ? o.closesAt : o.expiresAt}" data-from="${o.raisedAt}" title="Closes at ${fmtT(o.closesAt)} (scene time)"></span></span>` : '';
         return `<article class="card ${crit ? 'critical' : 'needs'}${coaShut ? ' coa-shut' : ''}"${crit ? ' role="alert" aria-live="assertive"' : ' aria-live="polite"'}>
-      <div class="meta"><i class="dot ${crit ? 'critical' : 'needs'}"></i><span class="caps"><span class="mono" title="Entered the record at ${fmtT(o.raisedAt)} (scene time)">${fmtT(o.raisedAt)}</span> · ${esc(agent)} · ${it.kind === 'proposal' ? 'Proposal' : 'Needs you'}</span><span class="grow"></span>${o.expiresAt !== null || Number.isFinite(o.closesAt) ? `<span class="countdown${crit ? ' stakes' : ''}"${crit ? ` style="${STAKES_STYLE}"` : ''} data-until="${Number.isFinite(o.closesAt) ? o.closesAt : o.expiresAt}" data-from="${o.raisedAt}" title="Closes at ${fmtT(o.closesAt)} (scene time)"></span>` : ''}</div>
-      <h2>${esc(talon.text(it.title, t))}</h2>
-      ${sprint}
+      <div class="meta"><i class="dot ${crit ? 'critical' : 'needs'}"></i><span class="caps"><span class="mono" title="Entered the record at ${fmtT(o.raisedAt)} (scene time)">${fmtT(o.raisedAt)}</span> · ${esc(kindLabel)}</span><span class="grow"></span>${dueHtml}</div>
+      <h2>${corr ? esc(corr.headline) : esc(talon.text(it.title, t))}</h2>
+      ${corr ? `<div class="rev-lead">${corr.times ? `<span class="mono" style="color:var(--text-1);font-weight:var(--fw-semibold)">${esc(corr.times)}</span> · ` : ''}<span class="prov measured"${provTitle('measured')}>mea</span> FT-02 IR pass · ground check pending · superseded projection ghosted <span class="prov modeled"${provTitle('modeled')}>mod</span></div>${modMeaBtn}` : ''}
       ${dSince.length && Number(o.item.at) > ui.lastDecisionT + 0.01 ? `<div class="since" title="What changed on the incident since you last decided — working-memory anchor">Δ since your last decision (${fmtT(ui.lastDecisionT)}): ${dSince.map((e) => esc(e.title)).join(' · ')}</div>` : ''}
-      ${it.body ? `<p>${esc(talon.text(it.body, t))}</p>` : ''}
-      ${correction ? `<div class="stakes" style="${STAKES_STYLE}">${esc(correction)}</div>${modMeaBtn}<div class="basis"><span class="prov modeled"${provTitle('modeled')}>mod</span><span>Superseded projection kept on the map (ghosted) — replaced by the FT-02 IR pass <span class="prov measured"${provTitle('measured')}>mea</span></span></div>` : ''}
+      ${it.body && !corr ? `<p>${esc(talon.text(it.body, t))}</p>` : ''}
       ${compare}
       ${gate}
+      <div class="basis-group">
+        ${evChips(it.evidence, it.id)}
+        <div class="basis">${it.authority === 'operator' ? '<span class="auth operator">Waits for you</span>' : ''}${confBars(it.confidence)}${it.basis ? `<span>${esc(it.basis)}</span>` : ''}</div>
+        <div class="basis basis-acts"><button class="btn ghost sm" data-act="why" data-item="${it.id}">Why?</button>${it.evidence?.some((e) => e.point || e.unit) ? `<button class="btn ghost sm" data-act="showmap" data-item="${it.id}">Show on map</button>` : ''}</div>
+      </div>
+      ${whyHtml}
       ${options}
-      ${evChips(it.evidence, it.id)}
-      <div class="basis">${it.authority === 'operator' ? '<span class="auth operator">Waits for you</span>' : ''}${confBars(it.confidence)}${it.basis ? `<span>${esc(it.basis)}</span>` : ''}</div>
-      <div class="basis"><button class="btn ghost sm" data-act="why" data-item="${it.id}">Why?</button>${it.evidence?.some((e) => e.point || e.unit) ? `<button class="btn ghost sm" data-act="showmap" data-item="${it.id}">Show on map</button>` : ''}</div>
     </article>`;
     }
     function reraiseCard(o, ts) {
@@ -850,18 +1223,20 @@ export async function mountConsole(app) {
         const lvl = e.level === 'interrupt' ? ' interrupt' : '';
         const tab = e.kind === 'answer' ? ' tab-done' : e.kind === 'correction' ? ' tab-talon' : e.level === 'interrupt' || e.kind === 'expired' ? ' tab-needs' : '';
         const decided = e.kind === 'answer' ? `<span class="chip ${e.who === 'operator' ? 'ok' : ''}" style="height:18px">${e.who === 'operator' ? 'Decision' : e.who === 'autopilot' ? 'Harness' : 'Ruling'}</span>` : e.kind === 'ack' ? `<span class="chip ok" style="height:18px" title="The receiving authority confirmed receipt — the escalation is not dangling">ack</span>` : '';
-        // G4: the T+89 epistemic revision names its delta and both provenances explicitly.
+        // G4: the T+89 epistemic revision names its delta, both timestamps and both provenances cleanly.
         const corr = e.kind === 'correction' ? talon.item(e.itemId ?? '') : null;
-        const delta = corr ? correctionDelta(corr) : null;
-        const rev = delta ? `<div class="stakes" style="${STAKES_STYLE};margin:2px 0">${esc(delta)}</div><div class="body"><span class="prov modeled"${provTitle('modeled')}>mod</span> Superseded projection kept on the map (ghosted) — replaced by the FT-02 IR pass <span class="prov measured"${provTitle('measured')}>mea</span></div>` : '';
+        const revDetail = corr ? correctionDetail(corr) : null;
+        const rev = revDetail ? `<div class="stakes" style="${STAKES_STYLE};margin:2px 0">${esc(revDetail.headline)}</div><div class="body">${revDetail.times ? `${esc(revDetail.times)} · ` : ''}<span class="prov measured"${provTitle('measured')}>mea</span> FT-02 IR pass · superseded projection ghosted <span class="prov modeled"${provTitle('modeled')}>mod</span></div>` : '';
         return `<div class="entry${lvl}${tab}"><time>${fmtT(e.t)}</time><div><div class="who"><b>${who}</b>${e.kind === 'expired' ? '<span class="chip needs" style="height:18px">lapsed</span>' : ''}${decided}</div>${e.kind === 'correction' ? `<div class="title">${esc(e.title)}</div><button class="chip modmea" data-act="modmea" aria-pressed="${ui.modMea}" title="Light both projections on the map: the superseded model (MOD) against the measured cut (MEA)">${ic('timeline', 'xs')}Compare on map · MOD vs MEA</button>` : e.evidence?.length ? `<button class="title linkish" data-act="evfocus" data-ev="e:${e.id}" title="Show on the map — the map is the reply">${esc(e.title)}</button>` : `<div class="title">${esc(e.title)}</div>`}${rev}${e.body && e.kind !== 'answer' ? `<div class="body">${esc(e.body)}</div>` : e.kind === 'answer' && e.body ? `<div class="body">${esc(e.body)}</div>` : ''}${e.bullets ? `<ul>${e.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}${auth || e.evidence?.length ? `<div class="foot">${auth}${evChips(e.evidence, `e:${e.id}`)}</div>` : ''}</div></div>`;
     }
     function renderNow(ps, ts) {
         const mine = ts.open.filter((o) => !o.item.reraise);
         const routed = ts.open.filter((o) => o.item.reraise);
-        const cutPending = !ui.cutAcked && engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        const cutPending = cutHazardState(ps, ts).pending;
         const feed = ts.feed.filter((e) => !(e.kind === 'ask' || e.kind === 'proposal') || !ts.open.some((o) => o.item.id === e.itemId));
-        const k = ['now', mine.map((o) => o.item.id), routed.map((o) => o.item.id), cutPending, feed.map((e) => e.id), ps.primary, canDecide(), ts.agents.map((a) => a.status + a.line), ts.handled, Math.floor(ps.t * 2), ui.modMea];
+        const unified = ui.panel && !isWideSplit();
+        const compact = unified && !ui.threadExpanded && (mine.length > 0 || cutPending);
+        const k = ['now', mine.map((o) => o.item.id), routed.map((o) => o.item.id), cutPending, feed.map((e) => e.id), ps.primary, ps.planVersion, canDecide(), ts.agents.map((a) => a.status + a.line), ts.handled, Math.floor(ps.t * 2), ui.modMea, ui.threadExpanded, unified];
         if (!changed('now', k))
             return;
         const body = $('#pbody');
@@ -869,16 +1244,20 @@ export async function mountConsole(app) {
         if (!mine.length && !routed.length && !cutPending) {
             html += `<div class="quiet">${mascot('calm')}<div><b>Nothing needs you.</b>${ts.handled ? `${ts.handled} thing${ts.handled > 1 ? 's' : ''} handled under standing orders since your last decision.` : 'TALON is watching the sensors and will ask when it matters.'}</div></div>`;
         }
-        else if (!mine.length && !routed.length && cutPending) {
+        else if (!unified && !mine.length && !routed.length && cutPending) {
             html += `<div class="quiet" style="border-style:solid;border-color:color-mix(in srgb, var(--needs) 45%, var(--border))"><i class="dot critical"></i><div><b>Route A cut alert open on map.</b>Review and acknowledge the primary egress status card.</div></div>`;
         }
         html += routed.map((o) => reraiseCard(o, ts)).join('');
         const working = ts.agents.filter((a) => a.status === 'working');
         if (working.length)
             html += `<div><span class="caps">Working now</span><div class="working-rows">${working.map((a) => `<div class="wrow"><i class="dot working"></i><b>${esc(a.name)}</b><span title="${esc(a.line)}">${esc(a.line)}</span></div>`).join('')}</div></div>`;
-        // Newest first: what just happened sits at the top of the thread.
-        const shown = feed.slice(-40).reverse();
-        html += `<div><span class="caps">Latest</span><div class="thread">${shown.map(entryHtml).join('') || '<div class="entry"><time></time><div class="body">TALON posts here when something changes. Quiet otherwise.</div></div>'}</div></div>`;
+        // Newest first: in compact decision-first mode show latest 2 turns below a hairline seam + expand control.
+        const limit = compact ? 2 : 40;
+        const shown = feed.slice(-limit).reverse();
+        const toggleBtn = feed.length > 2 && (compact || ui.threadExpanded)
+            ? `<button type="button" class="btn ghost sm thread-more" data-act="threadexpand">${ui.threadExpanded ? 'Back to compact view' : `Show full thread (${feed.length})`}</button>`
+            : '';
+        html += `<div class="thread-wrap"><div class="thread-head"><span class="caps">Latest</span>${toggleBtn}</div><div class="thread">${shown.map(entryHtml).join('') || '<div class="entry"><time></time><div class="body">TALON posts here when something changes. Quiet otherwise.</div></div>'}</div></div>`;
         body.innerHTML = html;
         body.scrollTop = 0;
     }
@@ -975,12 +1354,13 @@ export async function mountConsole(app) {
             const ev = evidenceFor(chip.dataset.ev)[0];
             if (!ev)
                 return null;
+            const lbl = talon.text(ev.label, player?.getTime?.() ?? 0);
             if (ev.unit)
-                return { el: chip, target: { kind: 'unit', id: ev.unit, label: ev.label, basis: 'mea', tone: 'done' } };
+                return { el: chip, target: { kind: 'unit', id: ev.unit, label: lbl, basis: 'mea', tone: 'done' } };
             if (ev.point)
-                return { el: chip, target: { kind: 'point', id: '', point: ev.point, label: ev.label, basis: null, tone: 'talon' } };
+                return { el: chip, target: { kind: 'point', id: '', point: ev.point, label: lbl, basis: null, tone: 'talon' } };
             if (ev.layers?.length)
-                return { el: chip, target: { kind: 'layer', id: ev.layers[0], label: ev.label, basis: null, tone: 'talon' } };
+                return { el: chip, target: { kind: 'layer', id: ev.layers[0], label: lbl, basis: null, tone: 'talon' } };
             return null;
         }
         const coa = t.closest('.coa button.hd[data-route]');
@@ -992,12 +1372,13 @@ export async function mountConsole(app) {
             const ev = talon.item(opt.dataset.item)?.evidence?.find((e) => e.unit || e.point || e.layers?.length);
             if (!ev)
                 return null;
+            const lbl = talon.text(ev.label, player?.getTime?.() ?? 0);
             if (ev.unit)
-                return { el: opt, target: { kind: 'unit', id: ev.unit, label: ev.label, basis: 'mea', tone: 'done' } };
+                return { el: opt, target: { kind: 'unit', id: ev.unit, label: lbl, basis: 'mea', tone: 'done' } };
             if (ev.point)
-                return { el: opt, target: { kind: 'point', id: '', point: ev.point, label: ev.label, basis: null, tone: 'talon' } };
+                return { el: opt, target: { kind: 'point', id: '', point: ev.point, label: lbl, basis: null, tone: 'talon' } };
             if (ev.layers?.length)
-                return { el: opt, target: { kind: 'layer', id: ev.layers[0], label: ev.label, basis: null, tone: 'talon' } };
+                return { el: opt, target: { kind: 'layer', id: ev.layers[0], label: lbl, basis: null, tone: 'talon' } };
             return null;
         }
         const urow = t.closest('.urow[data-unit]');
@@ -1153,6 +1534,32 @@ export async function mountConsole(app) {
     function renderCards(ps, ts) {
         const mine = ts.open.filter((o) => !o.item.reraise);
         const routed = ts.open.filter((o) => o.item.reraise);
+        const liveTa = document.getElementById('dissentText');
+        if (liveTa && ui.dissent) {
+            ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), liveTa.value);
+        }
+        if (ui.dissent && !mine.some((o) => o.item.id === ui.dissent.item)) {
+            const dItemId = ui.dissent.item;
+            const dOptId = ui.dissent.option;
+            if (!player.answerOf(dItemId, ps.t)) {
+                const it = talon.item(dItemId);
+                const opt = it?.options?.find((o) => o.id === dOptId);
+                const note = ui.dissentDrafts.get(draftKey(dItemId, dOptId)) ?? '';
+                const expLog = ts.log.find((e) => e.itemId === dItemId && e.kind === 'expired');
+                const expiredAt = expLog ? expLog.t : ps.t;
+                ui.expiredDissent = {
+                    runId: ui.runId,
+                    sitId: ui.sit,
+                    itemId: dItemId,
+                    title: it ? talon.text(it.title, expiredAt) : dItemId,
+                    optionLabel: opt ? talon.text(opt.label, expiredAt) : dOptId,
+                    note,
+                    expiredAt,
+                    reason: 'Decision window expired — late response was not recorded.',
+                };
+            }
+            ui.dissent = null;
+        }
         const focus = focusItem(mine);
         const issued = issuedCard(ps);
         // The time lens is a compare-card instrument: no compare card → no focus, no map dim.
@@ -1165,76 +1572,101 @@ export async function mountConsole(app) {
             ? ts.log.filter((e) => e.t > ui.lastDecisionT && (e.kind === 'action' || e.kind === 'correction' || e.kind === 'expired')).slice(-2)
             : [];
         const coaKey = [...ui.coaToggled].sort().join('|');
-        const k = [mine.map((o) => [o.item.id, o.expiresAt, o.closesAt]), routed.map((o) => o.item.id), ui.dissent, canDecide(), ps.primary, Math.floor(ps.t * 2), focus?.item.id ?? null, issued, coaKey, dSince.map((e) => e.id).join('|'), ui.lens];
+        const hz = cutHazardState(ps, ts);
+        const queueOwnedByStrip = ui.panel && !isWideSplit();
+        const expiredActive = !!(ui.expiredDissent
+            && ui.expiredDissent.runId === ui.runId
+            && ui.expiredDissent.sitId === ui.sit
+            && ps.t >= ui.expiredDissent.expiredAt - 1e-6);
+        const expiredKey = expiredActive && ui.expiredDissent
+            ? `${ui.expiredDissent.itemId}:${ui.expiredDissent.expiredAt}:${ui.expiredDissent.note}`
+            : '';
+        const whyCached = focus ? ui.whyCache.get(focus.item.id) : undefined;
+        const whyKey = whyCached ? `${whyCached.title}|${whyCached.seq ?? 0}|${whyCached.routeAtSend ?? ''}|${whyCached.bullets.join('\u0001')}` : '';
+        const k = [mine.map((o) => [o.item.id, o.expiresAt, o.closesAt]), routed.map((o) => o.item.id), ui.dissent, canDecide(), ps.primary, ps.planVersion, ps.revisionOutcome, !!ps.draft, hz.pending, hz.cutElapsed, hz.eventKey, hz.revision, hz.eventT, hz.cutAt ?? '', hz.projectedCutAt ?? '', whyKey, focus?.item.id ?? null, issued, coaKey, dSince.map((e) => e.id).join('|'), ui.lens, queueOwnedByStrip, expiredKey];
         const el = $('#cards');
-        if (!changed('cards', k))
+        const panelEl = $('#panel');
+        if (!changed('cards', k)) {
+            panelEl?.classList.toggle('has-cards', el.childElementCount > 0);
             return;
+        }
+        const wstageEl = $('#wstage');
+        const prevWstageScroll = wstageEl?.scrollTop ?? 0;
+        const prevCardsScroll = el.scrollTop;
+        const prevTa = document.getElementById('dissentText');
+        const prevTaFocused = !!prevTa && document.activeElement === prevTa;
+        const prevTaSelStart = prevTa?.selectionStart ?? null;
+        const prevTaSelEnd = prevTa?.selectionEnd ?? null;
+        const prevTaSelDir = prevTa?.selectionDirection ?? 'none';
+        const prevTaScroll = prevTa?.scrollTop ?? 0;
         // an overflowing unscrolled stack fades its last card instead of slicing it (review 04 §P1-3);
         // layout reads only on content change + resize — never per frame
         el.classList.toggle('overflows', el.scrollHeight > el.clientHeight + 4);
-        // F1 (2026-11-05): the road cut must reach a heads-down operator. Derived card from
-        // the live cut layers - it exists while the threat exists and closes on ACK ONLY,
-        // never on timeout (the 2026-10-27 operator diary's first condition).
-        const cutLive = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
-        // F-03 (2026-11-06 audit): both cut layers carry MODEL provenance ('TALON spread model
-        // v3, corrected') — the old card asserted a projection as measured present-tense truth.
-        // The card now keys on the realized cut (the scripted 'Rd is cut' record entry), renders
-        // future tense while only the projection exists, and always wears the mod badge.
-        const tsCut = talon.state(ps.t);
-        const cutLog = tsCut.log.find((e) => /Rd is cut/i.test(e.title));
-        const cutRealized = !!cutLog;
-        const cutAt = cutLog ? fmtT(cutLog.t) : null;
-        let projectedCutAt = null;
-        for (const e of tsCut.log)
-            for (const ev of e.evidence ?? []) {
-                const m = /^New cut ·\s*(.+)$/.exec(ev.label);
-                if (m)
-                    projectedCutAt = m[1];
-            }
-        for (const o of tsCut.open)
-            for (const ev of o.item.evidence ?? []) {
-                const m = /^New cut ·\s*(.+)$/.exec(ev.label);
-                if (m)
-                    projectedCutAt = m[1];
-            }
-        // F-04: the reroute clause derives from state — never assert an order that is not in force.
+        const decide = canDecide();
+        const primName = ps.primary === 'route-b' ? 'Route B (north split)' : 'Route A (south via PCH)';
+        const affectedSegment = 'Route A above the hairpin';
+        const authorizedRouteLabel = ps.committed
+            ? `P-1 v${Math.max(1, ps.planVersion)} · ${primName}`
+            : 'No evacuation order in force';
         const rerouteClause = ps.draft
-            ? 'The upper canyon north reroute is still a draft order on your desk — it needs your approval.'
-            : ps.committed
-                ? esc(talon.text('The upper canyon north reroute is committed and in force.', ps.t))
-                : esc(talon.text('No alternate order is in force — Route A is the only egress for now.', ps.t));
-        const cutCard = cutLive && !ui.cutAcked
-            ? (cutRealized
+            ? (ts.open.some((o) => o.item.id === 'draft' || o.item.id.startsWith('op_draft_'))
+                ? `Proposed alternate: ${ps.draft.route === 'route-b' ? 'Route B (north split)' : 'Route A'} awaiting approval.`
+                : 'Staged revision has no active approval gate.')
+            : ps.revisionOutcome === 'rejected'
+                ? `North reroute (Route B) rejected — ${authorizedRouteLabel} and Zone 2 warning remain in force.`
+                : ps.revisionOutcome === 'expired'
+                    ? `North reroute proposal lapsed without approval — ${authorizedRouteLabel} remains in force.`
+                    : ps.committed && ps.primary === 'route-b'
+                        ? 'Upper canyon is already routed north via Route B (lower canyon remains open below the hairpin).'
+                        : ps.committed
+                            ? 'No north reroute is ordered; Zone 2 warning remains in force.'
+                            : 'Plan P-1 is not authorized.';
+        const cutCard = hz.pending
+            ? (hz.cutElapsed
                 ? `<article class="card needs" role="alert" aria-live="assertive">
-        <div class="meta"><i class="dot critical"></i><span class="caps"><span class="mono">${fmtT(ps.t)}</span> · Route · Threat</span></div>
-        <h1>Encinal Canyon Rd is cut</h1>
-        <p>${esc(talon.text('The projected cut time has arrived — treat Route A as gone for anyone still south of the hairpin.', ps.t))} ${rerouteClause}</p>
-        <div class="basis"><span class="prov modeled"${provTitle('modeled')}>mod</span> <span>TALON spread model v3 (corrected) · projected cut reached at ${cutAt} — no ground confirmation yet</span></div>
-        <div class="row"><button class="btn sm" data-act="cutack" aria-label="Acknowledge the route loss">Acknowledge</button></div>
+        <div class="meta"><i class="dot critical"></i><span class="caps"><span class="mono">${fmtT(hz.eventT)}</span> · Route · Elapsed Forecast</span></div>
+        <h1>Route A cut forecast elapsed · ground check pending</h1>
+        <p>${esc(`Affected segment: ${affectedSegment}. The modeled cut time (${hz.cutAt ?? fmtT(hz.eventT)}) has arrived with no field confirmation yet — treat ${affectedSegment} as unavailable pending ground verification.`)} ${esc(`Current authorized route: ${authorizedRouteLabel}.`)} ${esc(rerouteClause)}</p>
+        <div class="basis"><span class="prov modeled"${provTitle('modeled')}>mod</span> <span>TALON spread model v3 (corrected) · elapsed forecast at ${esc(hz.cutAt ?? fmtT(hz.eventT))} · ground status unconfirmed</span></div>
+        <div class="row"><button class="btn sm" data-act="cutack" ${decide ? '' : 'disabled'} title="${decide ? 'Acknowledge elapsed cut forecast for this run' : 'Read-only in review/history'}" aria-label="Acknowledge elapsed forecast">Acknowledge</button>${decide ? '' : '<span class="caps" style="text-transform:none;letter-spacing:0">Read-only record</span>'}</div>
       </article>`
                 : `<article class="card needs" role="alert" aria-live="assertive">
-        <div class="meta"><i class="dot critical"></i><span class="caps"><span class="mono">${fmtT(ps.t)}</span> · Route · Projection</span></div>
-        <h1>Route A is projected cut</h1>
-        <p>${esc(talon.text('The corrected spread model projects the primary egress cut at the hairpin — plan on Route A closing; anyone still south of it moves now.', ps.t))} ${rerouteClause}</p>
-        <div class="basis"><span class="prov modeled"${provTitle('modeled')}>mod</span> <span>TALON spread model v3 (corrected) · projected cut${projectedCutAt ? ' at ' + esc(projectedCutAt) : ''} — ground confirmation pending</span></div>
-        <div class="row"><button class="btn sm" data-act="cutack" aria-label="Acknowledge the projected route loss">Acknowledge</button></div>
+        <div class="meta"><i class="dot critical"></i><span class="caps"><span class="mono">${fmtT(hz.eventT)}</span> · Route · Forecast (unconfirmed)</span></div>
+        <h1>Route A cut projected${hz.projectedCutAt ? ` (${esc(hz.projectedCutAt)})` : ''} · unconfirmed</h1>
+        <p>${esc(`Affected segment: ${affectedSegment}. Corrected spread model projects fire reaching ${affectedSegment}${hz.projectedCutAt ? ` at ${hz.projectedCutAt}` : ''} — modeled forecast only, ground confirmation pending.`)} ${esc(`Current authorized route: ${authorizedRouteLabel}.`)} ${esc(rerouteClause)}</p>
+        <div class="basis"><span class="prov modeled"${provTitle('modeled')}>mod</span> <span>TALON spread model v3 (corrected) · modeled forecast${hz.projectedCutAt ? ` for ${esc(hz.projectedCutAt)}` : ''} · ground status unconfirmed</span></div>
+        <div class="row"><button class="btn sm" data-act="cutack" ${decide ? '' : 'disabled'} title="${decide ? 'Acknowledge projected cut forecast for this run' : 'Read-only in review/history'}" aria-label="Acknowledge projected route loss">Acknowledge</button>${decide ? '' : '<span class="caps" style="text-transform:none;letter-spacing:0">Read-only record</span>'}</div>
       </article>`)
+            : '';
+        const expiredNotice = expiredActive && ui.expiredDissent
+            ? `<article class="card needs expired-notice" role="status" aria-live="polite">
+          <div class="meta"><i class="dot needs"></i><span class="caps"><span class="mono">${fmtT(ui.expiredDissent.expiredAt)}</span> · Window Expired</span><span class="grow"></span><button type="button" class="btn ghost sm" data-act="dismiss-expired-dissent">Dismiss</button></div>
+          <h2>${esc(ui.expiredDissent.title)}</h2>
+          <p>${esc(ui.expiredDissent.reason)} Unsubmitted choice: <b>${esc(ui.expiredDissent.optionLabel)}</b>.</p>
+          ${ui.expiredDissent.note ? `<div class="expired-draft"><span class="caps">Preserved unsent note (read-only)</span><pre class="expired-note">${esc(ui.expiredDissent.note)}</pre></div>` : ''}
+        </article>`
             : '';
         if (!mine.length && !routed.length) {
             // an emptied stack still carries the state that matters: the statutory receipt
-            // after [1], and the road-cut awareness card (walker + audit findings)
-            if (issued || cutCard) {
-                el.innerHTML = issued + cutCard;
+            // after [1], the road-cut awareness card, and any preserved expired dissent notice
+            if (issued || cutCard || expiredNotice) {
+                el.innerHTML = expiredNotice + issued + cutCard;
+                panelEl?.classList.add('has-cards');
+                if (wstageEl)
+                    wstageEl.scrollTop = prevWstageScroll;
+                el.scrollTop = prevCardsScroll;
                 return;
             }
-            return void (el.innerHTML = '');
+            el.innerHTML = '';
+            panelEl?.classList.remove('has-cards');
+            return;
         }
-        let html = issued + cutCard;
+        let html = expiredNotice + cutCard + issued;
         if (mine.length && focus) {
             html += focusCard(focus, ps, dSince);
-            // F2: "Also waiting" rows are real buttons — click or Alt+N promotes the item into
-            // the focus card. A P0 life-safety interrupt preempts: rows lock and say so.
-            const queued = mine.filter((o) => o !== focus).slice(0, 2);
+            // F2: when TALON conversation chrome is collapsed or in Wide Split, keep "Also waiting" inside #cards.
+            // Otherwise it mounts into the pinned #urgentStrip below #ptabs cleanly without duplication.
+            const queued = queueOwnedByStrip ? [] : mine.filter((o) => o !== focus).slice(0, 2);
             if (queued.length) {
                 const locked = mine[0].item.level === 'interrupt';
                 const dead = locked || !canDecide();
@@ -1243,6 +1675,22 @@ export async function mountConsole(app) {
         }
         html += routed.map((o) => `<div class="mini"><div class="row" style="cursor:default"><i class="dot working"></i><span><b>${esc(o.item.title)}</b>routed to ${esc(o.item.reraise.to)} · you are copied</span></div></div>`).join('');
         el.innerHTML = html;
+        panelEl?.classList.toggle('has-cards', el.childElementCount > 0);
+        const nextTa = document.getElementById('dissentText');
+        if (nextTa && ui.dissent) {
+            nextTa.value = ui.dissentDrafts.get(draftKey(ui.dissent.item, ui.dissent.option)) ?? '';
+            nextTa.scrollTop = prevTaScroll;
+            if (prevTaFocused) {
+                nextTa.focus({ preventScroll: true });
+                if (prevTaSelStart !== null && prevTaSelEnd !== null) {
+                    const maxLen = nextTa.value.length;
+                    nextTa.setSelectionRange(Math.min(prevTaSelStart, maxLen), Math.min(prevTaSelEnd, maxLen), prevTaSelDir);
+                }
+            }
+        }
+        if (wstageEl)
+            wstageEl.scrollTop = prevWstageScroll;
+        el.scrollTop = prevCardsScroll;
     }
     // ------------------------------------------------------------------ board head: removed — the widgets are independent elements;
     // the incident status lives in the posture pill, the KPIs live on the widgets they belong to.
@@ -1270,16 +1718,99 @@ export async function mountConsole(app) {
             const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
             return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
         };
+        const acks = ui.hazardAcks.filter((a) => a.runId === ui.runId && a.sitId === ui.sit);
+        const answeredItems = [];
+        const seenItemIds = new Set();
+        for (const d of player.getDecisions(tEnd)) {
+            if (d.kind !== 'answer' || seenItemIds.has(d.item))
+                continue;
+            const it = talon.item(d.item);
+            if (it) {
+                seenItemIds.add(d.item);
+                answeredItems.push(it);
+            }
+        }
+        const issuanceStates = answeredItems
+            .map((it) => ({ it, s: talon.issuedState(it.id, tEnd) }))
+            .filter((x) => !!x.s)
+            .sort((a, b) => a.s.at - b.s.at);
+        const toIssuanceRecord = (s) => ({
+            itemId: s.itemId,
+            incidentId: sit.id,
+            runId: ui.runId,
+            at: s.at,
+            route: s.route ?? null,
+            version: s.version ?? 1,
+            hasRoutes: s.hasRoutes,
+            label: s.label,
+            agency: s.by,
+            agencyReceiptAt: s.ackOccurred ? s.ackAt : null,
+            agencyReceiptStatus: s.ackAt === null ? 'none' : s.ackOccurred ? 'received' : 'scheduled',
+            scheduledAgencyReceiptAt: s.ackOccurred ? null : s.ackAt,
+            publicIssuedAt: s.issuedOccurred ? s.issuedAt : null,
+            publicIssueStatus: s.issuedAt === null ? 'none' : s.issuedOccurred ? 'issued' : 'scheduled',
+            scheduledPublicIssuedAt: s.issuedOccurred ? null : s.issuedAt,
+        });
+        const issuances = issuanceStates.map((x) => toIssuanceRecord(x.s));
+        const authEntry = issuanceStates.find(({ it, s }) => {
+            if (!s.hasRoutes)
+                return false;
+            const ans = player.answerOf(it.id, tEnd);
+            const opt = ans ? it.options?.find((o) => o.id === ans.option) : undefined;
+            return opt?.effect?.kind === 'authorize';
+        });
+        const revEntries = issuanceStates.filter(({ it, s }) => {
+            if (!s.hasRoutes)
+                return false;
+            const ans = player.answerOf(it.id, tEnd);
+            const opt = ans ? it.options?.find((o) => o.id === ans.option) : undefined;
+            return opt?.effect?.kind === 'approve';
+        });
+        const revEntry = revEntries.length ? revEntries[revEntries.length - 1] : undefined;
+        const planIss = authEntry ? toIssuanceRecord(authEntry.s) : null;
+        const draftIss = revEntry ? toIssuanceRecord(revEntry.s) : null;
+        const psEnd = player.getState();
         const pkg = {
             schema: 'sentinel.evidence/1',
             generatedAt: new Date().toISOString(),
-            situation: { id: sit.id, incident: s.sid, title: sit.meta.title, scenario: s.sid + ' · ' + s.name, coords: sit.meta.coords, operator: 'A. Rao · Operator on authority', period: 'Operational period 1', refs: sit.meta.refs ?? [] },
+            situation: { id: sit.id, runId: ui.runId, incident: s.sid, title: sit.meta.title, scenario: s.sid + ' · ' + s.name, coords: sit.meta.coords, operator: 'A. Rao · Operator on authority', period: 'Operational period 1', refs: sit.meta.refs ?? [], epoch: sit.meta.epoch ?? null, incidentClockEnd: fmtT(tEnd), wallClockEnd: sit.meta.epoch ? player.wallClock(tEnd) : fmtT(tEnd) },
             provenance: 'Exercise data. Terrain/roads/buildings real (USGS/OSM/ESA); fire, weather, units and times authored; every number in the console carries its basis (MEA/MOD/AUT).',
+            plan: {
+                authorized: psEnd.committed,
+                primary: psEnd.primary,
+                authorizedRoute: psEnd.authorizedRoute,
+                planVersion: psEnd.planVersion,
+                revisionOutcome: psEnd.revisionOutcome,
+                authorization: planIss,
+                revision: draftIss,
+            },
+            issuances,
+            acknowledgements: acks,
             measures: rv.measures,
-            decisions: rv.decisions.map((d) => ({ item: d.item.id, raised: d.raisedAt, closed: d.closedAt, by: d.by, talonRecommended: d.recommended, operatorChoice: d.choice, latency: d.latency })),
+            decisions: rv.decisions.map((d) => ({ item: d.item.id, title: d.titleAtRaised, raised: d.raisedAt, closed: d.closedAt, by: d.by, authority: d.authority, route: d.routeAtDecision, version: d.versionAtDecision, talonRecommended: d.recommended, operatorChoice: d.choice, note: d.note, latency: d.latency })),
             dissents: rv.dissents,
             standingOrderActions: rv.standing,
             interruptsHeldByBudget: rv.demoted,
+            events: stEnd.log.map((e) => ({
+                id: e.id,
+                t: e.t,
+                wall: sit.meta.epoch ? player.wallClock(e.t) : fmtT(e.t),
+                kind: e.kind,
+                status: e.t <= tEnd + 1e-6 ? 'occurred' : 'scheduled',
+                title: e.title,
+                itemId: e.itemId ?? null,
+                decider: e.decider ?? null,
+            })),
+            scheduledEvents: talon.markers(tEnd, sit.clock.end)
+                .filter((m) => m.future)
+                .map((m) => ({
+                t: m.t,
+                wall: sit.meta.epoch ? player.wallClock(m.t) : fmtT(m.t),
+                kind: m.kind,
+                status: 'scheduled',
+                label: m.label,
+                itemId: m.itemId,
+            })),
             comms: { messages: stEnd.log.filter((e) => e.kind === 'message').length, acks: stEnd.log.filter((e) => e.kind === 'ack').length },
         };
         const json = JSON.stringify(pkg, null, 2);
@@ -1287,16 +1818,18 @@ export async function mountConsole(app) {
         const md = [
             `# Sentinel evidence package — ${pkg.situation.scenario}`, '',
             `Generated ${pkg.generatedAt}. ${pkg.provenance}`, '',
-            `Incident ${s.sid} · Operator A. Rao · Operational period 1${sit.meta.refs?.length ? ` · Refs: ${sit.meta.refs.join(' · ')}` : ''}`, '',
+            `Incident ${s.sid} · Run ${ui.runId} · Operator A. Rao · Operational period 1${sit.meta.refs?.length ? ` · Refs: ${sit.meta.refs.join(' · ')}` : ''}`, '',
             `**Integrity digest (SHA-256, of the .json file):**`, '', '```', sum, '```', '',
             'Re-compute with `shasum -a 256 ' + s.sid + '-evidence.json`. A digest proves the file is unchanged since export. It is not a signature and not legal attestation.', '',
+            `Incident clock: ${fmtT(tEnd)} · ${sit.meta.epoch ? player.wallClock(tEnd) : fmtT(tEnd)}. Active egress: ${pkg.plan.primary ?? 'none'} (plan v${pkg.plan.planVersion} · revision ${pkg.plan.revisionOutcome}).`, '',
+            ...(acks.length ? ['## Hazard acknowledgements', ...acks.map((a) => `- ${fmtT(a.at)} (${a.wall}) · ${a.by} acknowledged **${a.label}** [${a.eventKey} · rev ${a.revision}]`), ''] : []),
             '## Measures', ...rv.measures.map((m) => `- **${m.label}:** ${m.value}${m.note ? ` · ${m.note}` : ''}`), '',
-            '## Decisions', ...rv.decisions.map((d) => `- T+${Math.round(d.raisedAt)} · **${talon.text(d.item.title, ps.t)}** · TALON: ${d.recommended ?? '–'} · ${d.by}: ${d.choice ?? '–'}${d.latency !== null ? ` · decided in ${fmtDur(d.latency)}` : ''}`), '',
+            '## Decisions', ...rv.decisions.map((d) => `- ${fmtT(d.raisedAt)} · **${d.titleAtRaised}** · TALON: ${d.recommended ?? '–'} · ${d.by}: ${d.choice ?? '–'}${d.latency !== null ? ` · decided in ${fmtDur(d.latency)}` : ''}`), '',
             '## Transfer of command (ICS-201 brief)', '',
             `Handed to the relief: committed orders, open items, preserved dissents and standing-order receipts as of ${fmtT(tEnd)}.`,
             ...(pkg.comms.messages ? [`- Radio-to-text messages on the record: ${pkg.comms.messages} · authority acknowledgements: ${pkg.comms.acks}`] : []),
-            ...rv.decisions.filter((d) => d.by === 'operator' && d.choice).map((d) => `- Committed: ${talon.text(d.item.title, ps.t)} → ${d.choice}`),
-            ...rv.decisions.filter((d) => d.by === 'open').map((d) => `- Open at close-out: ${talon.text(d.item.title, ps.t)} (TALON: ${d.recommended ?? '–'})`),
+            ...rv.decisions.filter((d) => d.by === 'operator' && d.choice).map((d) => `- Committed: ${d.titleAtRaised} → ${d.choice}`),
+            ...rv.decisions.filter((d) => d.by === 'open').map((d) => `- Open at close-out: ${d.titleAtRaised} (TALON: ${d.recommended ?? '–'})`),
             `- Preserved dissents: ${rv.dissents.length} · standing-order actions: ${rv.standing} · interrupts held by budget: ${rv.demoted}.`, '',
             '## Dissent records', ...(rv.dissents.length ? rv.dissents.map((d) => `- **${d.question}**\n  - TALON: ${d.talon.position} (${d.talon.reasons.slice(0, 2).join('; ')})\n  - Operator: ${d.operator.position}${d.operator.words ? ` — "${d.operator.words}"` : ''}${d.reraised ? `\n  - Re-raised to ${d.reraised.to}${d.reraised.ruling ? `, ruled: ${d.reraised.ruling}` : ''}` : ''}`) : ['_None — every recommendation was taken or lapsed._']), '',
             `Handled under standing orders: ${rv.standing} · interrupts held by budget: ${rv.demoted}.`,
@@ -1314,17 +1847,28 @@ export async function mountConsole(app) {
     }
     function renderReview(ps) {
         const rv = talon.review(Math.max(ps.t, ui.liveT));
-        const k = ['review', rv.measures, rv.decisions.map((d) => [d.item.id, d.by, d.choice]), rv.dissents.length, ps.hindsight];
+        const k = ['review', ui.review, ps.t, ui.liveT, rv.measures, rv.decisions.map((d) => [d.item.id, d.by, d.choice, d.titleAtRaised]), rv.dissents.length, ps.hindsight];
         if (!changed('now', k))
             return;
         const by = (b) => (b === 'operator' ? 'You' : b === 'autopilot' ? 'Autopilot' : b === 'authority' ? 'Supervisor' : b === 'expired' ? 'Lapsed' : 'Open');
+        const headerCard = ui.review
+            ? `<div class="card" style="gap:var(--s-2)"><div class="meta"><span class="caps">After-action review</span></div><h2>${esc(sit.meta.title)} · ${esc(SITUATIONS.find((s) => s.id === ui.sit)?.name ?? '')}</h2><p>The map and TALON's panel show exactly what you saw at each moment. Scrub the timeline or pick a decision below.</p>
+          ${sit.meta.refs?.length ? `<div class="refs"><span class="caps">Cross-incident references</span>${sit.meta.refs.map((r) => `<span class="chip" title="Sector-log lineage: incidents cite each other's precedent">${esc(r)}</span>`).join('')}</div>` : ''}
+          <button type="button" class="lrow" role="switch" aria-checked="${ps.hindsight}" data-act="hindsight" style="grid-template-columns:1fr auto"><span class="nm">Overlay what we know now<small>Corrected projection at every time (hindsight)</small></span><span class="switch"></span></button>
+          <div class="row" style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm" data-act="replay">${ic('play', 'xs')}Replay from the start</button><button type="button" class="btn sm" data-act="export">${ic('down', 'xs')}Export evidence</button></div></div>`
+            : `<div class="card" style="gap:var(--s-2)"><div class="meta"><span class="caps">Incident summary · read-only</span></div><h2>${esc(sit.meta.title)} · ${esc(SITUATIONS.find((s) => s.id === ui.sit)?.name ?? '')}</h2><p>Live incident summary and evidence export. Enter formal After-Action Review to scrub the timeline, inspect hindsight, or replay.</p>
+          ${sit.meta.refs?.length ? `<div class="refs"><span class="caps">Cross-incident references</span>${sit.meta.refs.map((r) => `<span class="chip" title="Sector-log lineage: incidents cite each other's precedent">${esc(r)}</span>`).join('')}</div>` : ''}
+          <div class="row" style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" data-act="review">Enter After-Action Review (R)</button><button type="button" class="btn sm" data-act="export">${ic('down', 'xs')}Export evidence</button></div></div>`;
+        const decRow = (d) => {
+            const inner = `<time>${fmtT(d.raisedAt)}</time><span><b>${esc(d.titleAtRaised)}</b>TALON: ${esc(d.recommended ?? '–')} · ${by(d.by)}: ${esc(d.choice ?? '–')}${d.latency !== null ? ` · ${fmtDur(d.latency)} to decide` : ''}</span><span class="chip ${d.by === 'expired' ? 'needs' : d.choice && d.choice !== d.recommended ? 'needs' : ''}">${d.choice && d.recommended && d.choice !== d.recommended ? 'Dissent' : by(d.by)}</span>`;
+            return ui.review
+                ? `<button type="button" class="drow" data-act="jump" data-t="${d.closedAt ?? d.raisedAt}">${inner}</button>`
+                : `<div class="drow">${inner}</div>`;
+        };
         $('#pbody').innerHTML = `
-      <div class="card" style="gap:var(--s-2)"><div class="meta"><span class="caps">After-action review</span></div><h2>${esc(sit.meta.title)} · ${esc(SITUATIONS.find((s) => s.id === ui.sit)?.name ?? '')}</h2><p>The map and TALON's panel show exactly what you saw at each moment. Scrub the timeline or pick a decision below.</p>
-        ${sit.meta.refs?.length ? `<div class="refs"><span class="caps">Cross-incident references</span>${sit.meta.refs.map((r) => `<span class="chip" title="Sector-log lineage: incidents cite each other's precedent">${esc(r)}</span>`).join('')}</div>` : ''}
-        <button type="button" class="lrow" role="switch" aria-checked="${ps.hindsight}" data-act="hindsight" style="grid-template-columns:1fr auto"><span class="nm">Overlay what we know now<small>Corrected projection at every time (hindsight)</small></span><span class="switch"></span></button>
-        <button class="btn sm" data-act="replay">${ic('play', 'xs')}Replay from the start</button><button class="btn sm" data-act="export">${ic('down', 'xs')}Export evidence</button></div>
+      ${headerCard}
       <div class="measures">${rv.measures.map((m) => `<div class="measure"><b>${esc(m.value)}</b><span>${esc(m.label)}</span>${m.note ? `<small>${esc(m.note)}</small>` : ''}</div>`).join('')}<div class="measure"><b>${rv.standing}</b><span>Standing-order actions</span><small>${rv.demoted} interrupt${rv.demoted === 1 ? '' : 's'} held by budget</small></div></div>
-      <div><span class="caps">Decisions</span>${rv.decisions.map((d) => `<button class="drow" data-act="jump" data-t="${d.closedAt ?? d.raisedAt}"><time>${fmtT(d.raisedAt)}</time><span><b>${esc(talon.text(d.item.title, ps.t))}</b>TALON: ${esc(d.recommended ?? '–')} · ${by(d.by)}: ${esc(d.choice ?? '–')}${d.latency !== null ? ` · ${fmtDur(d.latency)} to decide` : ''}</span><span class="chip ${d.by === 'expired' ? 'needs' : d.choice && d.choice !== d.recommended ? 'needs' : ''}">${d.choice && d.recommended && d.choice !== d.recommended ? 'Dissent' : by(d.by)}</span></button>`).join('')}</div>
+      <div><span class="caps">Decisions</span>${rv.decisions.map(decRow).join('')}</div>
       ${rv.dissents.length ? `<div><span class="caps">Dissent records</span>${rv.dissents.map((d) => `<div style="margin-top:8px">${dissentRecord(d)}</div>`).join('')}</div>` : ''}`;
     }
     function updateCountdowns(ps) {
@@ -1333,7 +1877,7 @@ export async function mountConsole(app) {
             if (!Number.isFinite(u))
                 return void (el.textContent = '');
             const left = u - ps.t;
-            el.textContent = `${fmtDur(Math.max(0, left))} left`;
+            el.textContent = el.dataset.fmt === 'raw' ? fmtDur(Math.max(0, left)) : `${fmtDur(Math.max(0, left))} left`;
             el.classList.toggle('low', left < 2);
             // The depleting bar: compositor-only scaleX from the window's own start (data-from).
             const from = Number(el.dataset.from);
@@ -1562,11 +2106,11 @@ export async function mountConsole(app) {
         comms: ['bridge', 'events'],
     };
     const CAT_META = {
-        recon: { code: '01', label: '01 · Recon', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5" stroke-dasharray="2.5 2"/><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none"/></svg>' },
-        firewx: { code: '02', label: '02 · Fire / Wx', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.5 C10 4 12.5 6 12.5 9.5 A4.5 4.5 0 0 1 3.5 9.5 C3.5 7.5 4.5 6 5.5 5 C5.8 6.2 6.6 6.8 7 6.8 C7 4.8 7.4 3 8 1.5 Z"/></svg>' },
-        situation: { code: '03', label: '03 · Egress / Homes', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.4 2"><path d="M2 12 C5 12 5 4 8 4 S11 12 14 12"/></svg>' },
-        resources: { code: '04', label: '04 · Fleet / Units', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.6 5.6 L10.4 10.4 M10.4 5.6 L5.6 10.4"/></svg>' },
-        comms: { code: '05', label: '05 · Comms / Bridge', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 9 C4 5 12 5 14 9 M4.5 11 C5.8 8.8 10.2 8.8 11.5 11 M8 13.2 V13.3" stroke-linecap="round"/></svg>' },
+        recon: { code: '01', label: 'Drone feed', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5" stroke-dasharray="2.5 2"/><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none"/></svg>' },
+        firewx: { code: '02', label: 'Fire and weather', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.5 C10 4 12.5 6 12.5 9.5 A4.5 4.5 0 0 1 3.5 9.5 C3.5 7.5 4.5 6 5.5 5 C5.8 6.2 6.6 6.8 7 6.8 C7 4.8 7.4 3 8 1.5 Z"/></svg>' },
+        situation: { code: '03', label: 'Evacuation', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.4 2"><path d="M2 12 C5 12 5 4 8 4 S11 12 14 12"/></svg>' },
+        resources: { code: '04', label: 'Resources', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4" cy="4" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.6 5.6 L10.4 10.4 M10.4 5.6 L5.6 10.4"/></svg>' },
+        comms: { code: '05', label: 'Communications', glyph: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 9 C4 5 12 5 14 9 M4.5 11 C5.8 8.8 10.2 8.8 11.5 11 M8 13.2 V13.3" stroke-linecap="round"/></svg>' },
     };
     function segSpark(ps) {
         if (!growth || growth.t.length < 2) {
@@ -1604,7 +2148,9 @@ export async function mountConsole(app) {
             }
             case 'resources': {
                 const bats = ps.units.filter((u) => u.kind === 'drone' && typeof u.info.battery === 'number').map((u) => u.info.battery);
-                const worst = bats.length ? Math.min(...bats) : 100;
+                if (!bats.length)
+                    return `<span class="segviz cells" aria-hidden="true"><i></i><i></i><i></i><i></i></span>`;
+                const worst = Math.min(...bats);
                 const filled = Math.max(0, Math.min(4, Math.ceil(worst / 25)));
                 const cls = worst < 55 ? 'warn' : 'on';
                 return `<span class="segviz cells" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<i class="${i < filled ? cls : ''}"></i>`).join('')}</span>`;
@@ -1621,7 +2167,7 @@ export async function mountConsole(app) {
                 const want = drones.find((d) => d.id === ui.feedDrone)?.id ?? drones.find((d) => d.id === ts.feedSuggestion?.drone)?.id ?? drones[0]?.id ?? null;
                 if (want) {
                     const sens = (ui.feedSensor ?? ts.feedSuggestion?.sensor ?? 'eo').toUpperCase();
-                    return { v: `${want} · ${sens}`, sub: `${drones.length} UAV · -63 dBm`, st: 'working', prov: 'mea' };
+                    return { v: `${want} · ${sens}`, sub: `${drones.length} airborne`, st: 'working', prov: 'mea' };
                 }
                 return { v: 'Docks ready', sub: 'S-7 mast watch', st: 'done', prov: 'mea' };
             }
@@ -1629,7 +2175,7 @@ export async function mountConsole(app) {
                 const T = ps.telemetry;
                 const wv = T.wind?.value ?? '–';
                 const gust = /G\s*(\d+)/i.exec(wv)?.[1];
-                const windShort = wv.split(' ').slice(0, 2).join(' ') || '–';
+                const windShort = wv.includes('mph') ? `${wv.split(' ').slice(0, 2).join(' ')} mph` : wv;
                 const rh = T.rh?.value;
                 const areaM2 = engine.reachedAreaAt(0);
                 const st = Number(gust ?? 0) >= 42 ? 'needs' : areaM2 != null && areaM2 > 400 ? 'working' : 'done';
@@ -1639,35 +2185,44 @@ export async function mountConsole(app) {
                 return { v: windShort, sub: rh ? `RH ${rh}` : gust ? `gust ${gust}` : 'RAWS live', st, prov: 'mea' };
             }
             case 'situation': {
-                const cut = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
-                const cutRealized = ts.log.some((e) => /Rd is cut/i.test(e.title));
-                if (cut && cutRealized)
-                    return { v: 'Route A cut', sub: 'primary gone', st: 'needs', prov: 'mod' };
-                if (cut)
-                    return { v: 'Route A closing', sub: 'projected cut', st: 'needs', prov: 'mod' };
+                const hz = cutHazardState(ps, ts);
+                if (hz.live && hz.cutElapsed)
+                    return { v: 'Route A · forecast elapsed', sub: 'Field check pending', st: 'needs', prov: 'mod' };
+                if (hz.live)
+                    return { v: 'Route A cut projected', sub: hz.projectedCutAt ? `${hz.projectedCutAt} · unconfirmed` : 'unconfirmed forecast', st: 'needs', prov: 'mod' };
                 const risk = structureRisk(ps);
                 const in60 = risk ? risk.filter((x) => x.t > ps.t && x.t <= ps.t + 60).length : 0;
                 const reached = risk ? risk.filter((x) => x.t <= ps.t).length : 0;
-                if (ps.gate?.open)
-                    return { v: 'Gate open', sub: `${fmtDur(Math.max(0, ps.gate.expires - ps.t))} · ${in60} homes`, st: 'needs', prov: 'aut' };
                 const b = player.boardAt('evac');
+                const hasEvacGate = !!ps.gate?.open && (!!b || /evac|order/i.test(ps.gate.label));
+                if (hasEvacGate && ps.gate)
+                    return { v: 'Evacuation plan pending', sub: `${fmtDur(Math.max(0, ps.gate.expires - ps.t))} · ${in60} homes`, st: 'needs', prov: 'aut' };
+                if (ps.gate?.open)
+                    return { v: 'County report pending', sub: `${fmtDur(Math.max(0, ps.gate.expires - ps.t))} · No evacuation`, st: 'needs', prov: 'aut' };
+                if (b?.status === 'authorized-pending' || b?.status === 'revision-pending') {
+                    return { v: `P-1 v${Math.max(1, ps.planVersion)} · awaiting receipt`, sub: ps.primary === 'route-b' ? 'Route B' : 'Route A', st: 'working', prov: 'aut' };
+                }
                 const z1 = b?.zones?.find((z) => typeof z.cleared === 'number');
                 if (z1 && typeof z1.cleared === 'number')
                     return { v: `Z1 ${z1.cleared}% clear`, sub: `${in60} in +60m`, st: 'working', prov: 'aut' };
                 if (in60 > 0 || reached > 0)
                     return { v: `${in60} in +60 min`, sub: `${reached} reached`, st: 'working', prov: 'mod' };
-                return { v: 'Clear', sub: '0 homes in cone', st: 'done', prov: 'aut' };
+                return { v: risk ? 'No homes projected in 60 min' : 'No active order', sub: '', st: 'done', prov: risk ? 'mod' : 'aut' };
             }
             case 'resources': {
-                const bats = ps.units.filter((u) => u.kind === 'drone' && typeof u.info.battery === 'number').map((u) => u.info.battery);
-                const worst = bats.length ? Math.min(...bats) : null;
-                const crews = ps.units.filter((u) => u.kind !== 'drone').slice(0, 3).map((u) => u.id).join(', ');
-                return { v: worst != null ? `${worst}% · ${ps.units.length} units` : `${ps.units.length} units`, sub: crews || `${ps.units.length} assets`, st: worst != null && worst < 25 ? 'needs' : 'done', prov: 'mea' };
+                const drones = ps.units.filter((u) => u.kind === 'drone' && typeof u.info.battery === 'number').sort((a, b) => Number(a.info.battery) - Number(b.info.battery));
+                const low = drones[0];
+                const enroute = ps.units.filter((u) => u.kind !== 'drone' && u.arrives && u.arrives > ps.t).sort((a, b) => (a.arrives ?? 0) - (b.arrives ?? 0))[0];
+                if (low) {
+                    const bat = Number(low.info.battery);
+                    return { v: `${low.id} · ${bat}% battery`, sub: enroute ? `${enroute.id} ETA ${fmtDur(enroute.arrives - ps.t)}` : `${ps.units.length} units`, st: bat < 25 ? 'needs' : 'done', prov: 'mea' };
+                }
+                return { v: `${ps.units.length} units`, sub: enroute ? `${enroute.id} ETA ${fmtDur(enroute.arrives - ps.t)}` : 'staged', st: 'done', prov: 'aut' };
             }
             case 'comms': {
                 const br = bridgeRows().length;
                 const marks = talon.markers(ps.t, Math.max(ui.liveT, ps.t)).length;
-                return { v: br ? `${br} divs · ICS-205` : `${marks} marks`, sub: br ? `${marks} marks · TAK` : 'timeline', st: ui.listening ? 'working' : 'done', prov: 'aut' };
+                return { v: br ? `${br} field contacts` : `${marks} marks`, sub: br ? `${marks} marks · TAK` : 'timeline', st: ui.listening ? 'working' : 'done', prov: 'aut' };
             }
         }
     }
@@ -1697,7 +2252,7 @@ export async function mountConsole(app) {
             else if (s.w === 'events')
                 promotedByCat.set('comms', s.reason);
         }
-        const cutLive = engine.getOverlayLayerIds().some((id) => id === 'route-a-cut' || id === 'cut-marker');
+        const cutLive = cutHazardState(ps, ts).live;
         const glances = CAT_ORDER.map((cat) => bayGlance(cat, ps, ts));
         const pulses = CAT_ORDER.map((cat, i) => (promotedByCat.has(cat) && glances[i].st === 'needs') || (cat === 'situation' && (cutLive || !!ps.gate?.open)) || (cat === 'resources' && glances[i].st === 'needs'));
         const key = CAT_ORDER.map((cat, i) => `${cat}:${glances[i].v}:${glances[i].sub}:${glances[i].st}:${pulses[i] ? 1 : 0}`).join('|') + '#' + String(ui.deckPanel);
@@ -1709,6 +2264,7 @@ export async function mountConsole(app) {
         const openCat = CAT_ORDER.find((cat) => cat === ui.deckPanel) ?? null;
         if (!openCat) {
             if (!panel.hidden) {
+                captureDeckScroll();
                 panel.hidden = true;
                 panel.innerHTML = '';
                 panel.dataset.w = '';
@@ -1720,7 +2276,10 @@ export async function mountConsole(app) {
         else {
             const panes = BAY_PANES[openCat];
             const membersKey = panes.join('+');
-            if (panel.hidden || panel.dataset.w !== openCat + '|' + membersKey) {
+            const needsRebuild = panel.hidden || panel.dataset.w !== openCat + '|' + membersKey;
+            if (needsRebuild) {
+                if (!panel.hidden && panel.dataset.w)
+                    captureDeckScroll();
                 panel.hidden = false;
                 panel.dataset.w = openCat + '|' + membersKey;
                 panel.innerHTML = panes.map((w) => '<article class="widget' + (w === 'feed' ? ' feed' : '') + '" data-slot="panel:' + w + '" data-w="' + w + '"><header></header><div class="wbody" tabindex="0"></div></article>').join('');
@@ -1731,18 +2290,28 @@ export async function mountConsole(app) {
             const arts = [...panel.querySelectorAll('.widget')];
             panes.forEach((w, idx) => renderWidget(arts[idx], { w, by: promotedByCat.has(openCat) && idx === 0 ? 'talon' : 'op', reason: promotedByCat.get(openCat) ?? '' }, ps, ts, idx === panes.length - 1));
             widgetChrome = 'dock';
-            const segEl = slots.querySelector('.seg[data-cat="' + openCat + '"]');
-            if (segEl) {
-                const r = segEl.getBoundingClientRect();
-                const pw = panel.offsetWidth || Math.min(720, innerWidth - 24);
-                panel.style.left = Math.max(12, Math.min(innerWidth - pw - 12, r.left)) + 'px';
+            if (needsRebuild) {
+                const mem = ui.deckMemory.get(openCat);
+                if (mem) {
+                    requestAnimationFrame(() => {
+                        const bodies = [...panel.querySelectorAll('.wbody')];
+                        mem.scroll.forEach((s, i) => { if (bodies[i])
+                            bodies[i].scrollTop = s; });
+                        if (mem.focusSel) {
+                            const ft = panel.querySelector(mem.focusSel);
+                            if (ft && (!document.activeElement || document.activeElement === document.body || panel.contains(document.activeElement))) {
+                                ft.focus({ preventScroll: true });
+                            }
+                        }
+                    });
+                }
             }
         }
         // The feed wing: bottom-left docked PiP when a drone is airborne and 01 · Recon Bento is closed
         const wing = $('#feedWing');
         const droneUp = ps.units.some((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
         const panelHostsFeed = openCat === 'recon';
-        if (droneUp && !panelHostsFeed) {
+        if (droneUp && !openCat) {
             const wingBody = wing.querySelector('.wbody');
             const hostMisplaced = feedHost.parentElement !== wingBody;
             if (wing.hidden || wing.dataset.on !== '1' || hostMisplaced) {
@@ -1759,9 +2328,11 @@ export async function mountConsole(app) {
             wing.hidden = true;
             wing.dataset.on = '';
             wing.innerHTML = '';
-            if (engine.getPip() && (!droneUp || panelHostsFeed))
+            if (engine.getPip() && !panelHostsFeed)
                 engine.closeDronePip();
         }
+        app.classList.toggle('has-deck', !!openCat);
+        app.classList.toggle('has-wing', droneUp && !openCat);
         cardsRO ?? (cardsRO = (() => { const el = $('#cards'); const ro = new ResizeObserver(() => el.classList.toggle('overflows', el.scrollHeight > el.clientHeight + 4)); ro.observe(el); return ro; })());
     }
     let widgetChrome = 'panel';
@@ -1784,7 +2355,7 @@ export async function mountConsole(app) {
             const dets = ps.layers.filter((x) => x.group === 'detections' || x.group === 'assets');
             k = [drones.map((d) => [d.id, d.status, d.altitudeFt, d.info.battery]), dets.map((x) => x.id)];
             html = `<div class="wx two">
-        ${drones.slice(0, 2).map((d) => `<div class="cell"><small>${esc(d.id)} · UAS<span class="prov measured"${provTitle('measured')}>mea</span></small><b>${(d.altitudeFt ?? 0) > 0 ? `${fmtN(d.altitudeFt)} ft · ${d.info.battery ?? 100}%` : 'Docked · ready'}</b></div>`).join('')}
+        ${drones.slice(0, 2).map((d) => `<div class="cell"><small>${esc(d.id)} · UAS<span class="prov measured"${provTitle('measured')}>mea</span></small><b>${(d.altitudeFt ?? 0) > 0 ? `${fmtN(d.altitudeFt)} ft · ${typeof d.info.battery === 'number' ? `${d.info.battery}%` : 'batt –'}` : 'Docked · ready'}</b></div>`).join('')}
         <div class="cell"><small>S-7 Mast<span class="prov measured"${provTitle('measured')}>mea</span></small><b>LWIR 360° · Live</b></div>
         <div class="cell"><small>Mesh / Link<span class="prov measured"${provTitle('measured')}>mea</span></small><b>${(ps.telemetry.status?.value ?? '').includes('drone-only') ? 'Drone LOS only' : 'GOES-18 + LOS'}</b></div>
       </div>
@@ -1841,7 +2412,7 @@ export async function mountConsole(app) {
         }
         else if (l.w === 'evac') {
             const b = player.boardAt('evac');
-            k = [b, ps.committed];
+            k = [b, ps.committed, ps.primary, ps.planVersion, ps.revisionOutcome];
             const sw = { z1: 'var(--map-red)', z2: 'var(--map-amber)', z3: 'var(--map-ok)' };
             const cp = sit.layers.find((l2) => l2.id === 'cut-prev');
             const cpSpec = cp?.spec;
@@ -1862,7 +2433,7 @@ export async function mountConsole(app) {
             k = [Math.round(ps.t * 2), ps.hindsight, ps.layers.some((x) => x.id === 'fire-rev')];
             html = growth
                 ? `${growthChart(growth, ps)}<div class="clegend" style="margin-top:4px"><span><i style="background:var(--map-fire)"></i>Burned</span><span><i style="border-top:2px solid var(--map-fire)"></i>+15m</span><span><i style="border-top:2px dashed var(--map-fire)"></i>+30m</span><span><i style="border-top:2px dotted var(--map-red)"></i>+60m</span></div>`
-                : `<div class="wx two"><div class="cell"><small>Burned Area<span class="prov modeled"${provTitle('modeled')}>mod</span></small><b>0.0 ac</b></div><div class="cell"><small>+60m Isochrone</small><b>No active front</b></div><div class="cell wide"><small>Terrain Fuel Model</small><b>Chaparral · USGS 3DEP DEM ready</b></div></div>`;
+                : `<div class="wx two"><div class="cell"><small>Burned Area<span class="prov modeled"${provTitle('modeled')}>mod</span></small><b>Not sized</b></div><div class="cell"><small>+60m Isochrone</small><b>No active front</b></div><div class="cell wide"><small>Terrain Fuel Model</small><b>Chaparral · USGS 3DEP DEM ready</b></div></div>`;
             const st = engine.getFieldStats();
             extra = `<span class="prov modeled"${provTitle('modeled')}>mod</span>${st ? `<span class="chip num" title="Burned so far · modeled">${fmtN(st.reachedArea / 4046.86)} ac</span>` : ''}`;
         }
@@ -1888,12 +2459,20 @@ export async function mountConsole(app) {
         }
         else if (l.w === 'bridge') {
             const rows = bridgeRows();
-            k = [rows.map((r) => r.id), [...ui.takSync].sort()];
+            const ver = ps.planVersion;
+            const syncEntries = rows.map((b) => {
+                const entry = ui.takSync.get(takSyncKey(b.id, ver));
+                return entry ? `${b.id}:v${entry.version}@${entry.at.toFixed(2)}` : `${b.id}:0`;
+            });
+            k = [ui.runId, ui.sit, ver, rows.map((r) => r.id), syncEntries];
             html = rows.length
-                ? `<div class="bridge bento-bridge">${rows.map((b) => `<div class="brow compact" data-drone="${esc(b.drone ?? '')}" data-layers="${esc(b.layers ?? '')}">
-            <div class="bhead"><b>${esc(b.name)}</b><span class="chip" style="height:18px;flex:none">${esc(b.net)}</span></div>
-            <div class="bacts"><span class="brole" style="margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.tag)}</span><button class="btn ghost sm" data-act="hail" data-id="${esc(b.id)}" title="Hail ${esc(b.name)}">${ic('mic', 'xs')}Hail</button><button class="btn ghost sm" data-act="takpush" data-id="${esc(b.id)}" title="Push plan to ATAK">${ic('pin', 'xs')}${ui.takSync.has(b.id) ? 'Synced' : 'TAK'}</button></div>
-          </div>`).join('')}</div>`
+                ? `<div class="bridge bento-bridge">${rows.map((b) => {
+                    const synced = ui.takSync.get(takSyncKey(b.id, ver));
+                    return `<div class="brow compact" data-drone="${esc(b.drone ?? '')}" data-layers="${esc(b.layers ?? '')}">
+            <div class="bhead"><b>${esc(b.name)}</b><span class="chip" style="height:18px;flex:none">${esc(b.net)}</span>${synced ? `<span class="chip" style="height:18px;color:var(--done)" title="Simulated local TAK sync (exercise) · ${esc(synced.wall)}">✓ TAK synced (sim · v${ver})</span>` : ''}</div>
+            <div class="bacts"><span class="brole" style="margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.tag)}</span><button class="btn ghost sm" data-act="hail" data-id="${esc(b.id)}" title="Hail ${esc(b.name)}">${ic('mic', 'xs')}Hail</button><button class="btn ghost sm" data-act="takpush" data-id="${esc(b.id)}" title="Simulated local ATAK sync (exercise)">${ic('pin', 'xs')}${synced ? 'Synced (sim)' : 'TAK'}</button></div>
+          </div>`;
+                }).join('')}</div>`
                 : `<div class="wx two">${ps.units.slice(0, 4).map((u) => `<div class="cell"><small>${esc(u.id)} · TAC NET</small><b>${esc(u.status ?? 'standby')}</b></div>`).join('')}</div>`;
             extra = `<span class="prov authored"${provTitle('authored')}>aut</span>`;
         }
@@ -1910,13 +2489,16 @@ export async function mountConsole(app) {
     function unitRow(u, t) {
         const st = u.status === 'enroute' ? 'working' : u.status === 'alert' ? 'needs' : u.status === 'standby' ? '' : 'done';
         const hist = (batHist.get(u.id) ?? []).filter((p) => p[0] <= t + 1e-6);
-        const bat = typeof u.info.battery === 'number'
+        const batVal = typeof u.info.battery === 'number' ? u.info.battery : null;
+        const batMark = batVal !== null
             // B1 red discipline: <25% is a handover floor (amber), not life safety — red stays
             // reserved for auto-land / link-lost failure states, which this board has none of.
-            ? `${spark(hist)}<span class="batt ${u.info.battery < 25 ? 'low' : u.info.battery < 55 ? 'warn' : ''}" title="Battery ${u.info.battery}%${u.info.battery < 25 ? ' · below the 25% handover floor' : ''} · trail observed this session (MEA)">${u.info.battery}%</span>`
-            : '';
+            ? `${unitPips(batVal)}${spark(hist)}<span class="batt ${batVal < 25 ? 'low' : batVal < 55 ? 'warn' : ''}" title="Battery ${batVal}%${batVal < 25 ? ' · below the 25% handover floor' : ''} · trail observed this session (MEA)">${batVal}%</span>`
+            : (u.kind === 'drone' ? '<span class="eta">batt –</span>' : '');
         const eta = u.arrives && u.kind !== 'drone' ? `ETA ${fmtDur(u.arrives - t)}` : '';
-        return `<button class="urow" data-act="unit" data-unit="${u.id}" data-batt="${typeof u.info.battery === 'number' ? u.info.battery : ''}" data-hl="${u.id}">${ic(u.kind === 'drone' ? 'drone' : u.kind === 'dozer' ? 'dozer' : u.kind === 'law' ? 'law' : u.kind === 'crew' ? 'crew' : 'engine', 'xs')}<b>${esc(u.id)}</b><span><i class="dot ${st}" style="display:inline-block;width:6px;height:6px;margin-right:6px;vertical-align:1px"></i>${esc(u.detail ?? u.status ?? '')}</span>${typeof u.info.battery === 'number' ? unitPips(u.info.battery) : ''}<span class="eta">${bat} ${eta}</span></button>`;
+        const metric = [batMark, eta ? `<span class="eta">${esc(eta)}</span>` : ''].filter(Boolean).join('');
+        const hlCls = ui.sel?.kind === 'unit' && ui.sel.id === u.id ? ' hl' : '';
+        return `<button class="urow${hlCls}" data-act="unit" data-unit="${u.id}" data-batt="${batVal !== null ? batVal : ''}" data-hl="${u.id}">${ic(u.kind === 'drone' ? 'drone' : u.kind === 'dozer' ? 'dozer' : u.kind === 'law' ? 'law' : u.kind === 'crew' ? 'crew' : 'engine', 'xs')}<b>${esc(u.id)}</b><span class="urow-role"><i class="dot ${st}" style="display:inline-block;width:6px;height:6px;margin-right:6px;vertical-align:1px"></i>${esc(u.detail ?? u.status ?? '')}</span><span class="urow-metric">${metric}</span></button>`;
     }
     function renderFeed(el, head, body, l, ps, ts, showClose = false) {
         const drones = ps.units.filter((u) => u.kind === 'drone' && (u.altitudeFt ?? 0) > 0);
@@ -2006,6 +2588,47 @@ export async function mountConsole(app) {
         const askQ = s.kind === 'unit' ? `Status of ${s.id}` : s.kind === 'layer' ? `${title}: what changed?` : null;
         const askBtn = askQ ? `<button class="btn sm ghost" data-act="askabout" data-q="${esc(askQ)}" title="Prefill the composer with this in context">${ic('chat', 'xs')}Ask TALON</button>` : '';
         el.innerHTML = `<header><div class="grow"><h2>${esc(title)}</h2><div class="sub">${esc(sub)}</div></div><button class="btn icon sm ghost" data-act="closeinsp" aria-label="Close">${ic('close', 'sm')}</button></header><dl class="facts">${facts.map(([k2, v]) => `<dt>${esc(k2)}</dt><dd>${v}</dd>`).join('')}</dl>${acts || askBtn ? `<div class="acts">${acts}${askBtn}</div>` : ''}`;
+        positionInspector();
+    }
+    function positionInspector() {
+        const el = $('#inspector');
+        if (!el || el.hidden)
+            return;
+        const topR = $('#topbar').getBoundingClientRect();
+        const toolsR = app.querySelector('details.tools').getBoundingClientRect();
+        const dockR = $('#dock').getBoundingClientRect();
+        const tl = $('#timeline');
+        const tlR = !tl.hidden ? tl.getBoundingClientRect() : null;
+        const deck = $('#deckPanel');
+        const deckR = !deck.hidden ? deck.getBoundingClientRect() : null;
+        const wing = $('#feedWing');
+        const wingR = !wing.hidden ? wing.getBoundingClientRect() : null;
+        const railR = $('#rail').getBoundingClientRect();
+        const panel = $('#panel');
+        const panelR = panel.getBoundingClientRect();
+        const cards = $('#cards');
+        const cardsR = cards.getBoundingClientRect();
+        const hudR = $('#hudBearing')?.getBoundingClientRect();
+        const rightBound = Math.min(railR.left, panelR.width > 0 ? panelR.left : railR.left, cardsR.width > 0 ? cardsR.left : railR.left) - 8;
+        const inspW = Math.min(300, Math.max(220, rightBound - 12));
+        el.style.width = `${inspW}px`;
+        const bottomLeft = Math.min(dockR.top - 8, tlR && tlR.height > 0 ? tlR.top - 8 : Infinity, deckR && deckR.height > 0 ? deckR.top - 8 : Infinity, wingR && wingR.height > 0 ? wingR.top - 8 : Infinity);
+        const belowTop = Math.max(topR.bottom + 8, toolsR.bottom + 8);
+        const belowAvail = bottomLeft - belowTop;
+        const besideLeft = toolsR.right + 10;
+        const besideTop = Math.max(topR.bottom + 8, toolsR.top);
+        const besideLimitX = hudR && hudR.width > 0 ? Math.min(rightBound, hudR.left - 8) : rightBound;
+        if (belowAvail < 185 && besideLeft + inspW <= besideLimitX) {
+            const besideBottom = Math.min(dockR.top - 8, tlR && tlR.height > 0 ? tlR.top - 8 : Infinity, deckR && deckR.height > 0 && besideLeft < deckR.right ? deckR.top - 8 : Infinity);
+            el.style.left = `${Math.round(besideLeft)}px`;
+            el.style.top = `${Math.round(besideTop)}px`;
+            el.style.maxHeight = `${Math.max(150, Math.floor(besideBottom - besideTop))}px`;
+        }
+        else {
+            el.style.left = `${Math.max(12, Math.round(toolsR.left))}px`;
+            el.style.top = `${Math.round(belowTop)}px`;
+            el.style.maxHeight = `${Math.max(140, Math.floor(belowAvail))}px`;
+        }
     }
     // ------------------------------------------------------------------ attention: TALON points at the map
     function evPoint(e) {
@@ -2047,10 +2670,14 @@ export async function mountConsole(app) {
     }
     // ------------------------------------------------------------------ popovers
     function openPop(name, anchor) {
+        const anchorRect = anchor.getBoundingClientRect();
+        const railAnchor = name === 'agents' ? anchor.closest('#rail') : null;
         closePop();
         ui.pop = name;
         const pop = document.createElement('div');
         pop.className = 'pop glass';
+        if (railAnchor)
+            pop.classList.add('rail-agents');
         // E3: transform-origin follows the anchor — topbar popovers grow from the top centre,
         // rail popovers keep the default top right.
         if (name === 'sit' || name === 'arc' || name === 'dev')
@@ -2059,17 +2686,22 @@ export async function mountConsole(app) {
         pop.setAttribute('role', name === 'sit' || name.startsWith('slot:') || name === 'agents' ? 'menu' : 'dialog');
         pop.innerHTML = popContent(name);
         app.appendChild(pop);
-        const r = anchor.getBoundingClientRect();
+        const r = anchorRect;
         const pr = pop.getBoundingClientRect();
+        const topMin = $('#topbar').getBoundingClientRect().bottom + 8;
+        const tlEl = $('#timeline');
+        const botMax = Math.min($('#dock').getBoundingClientRect().top, tlEl && !tlEl.hidden ? tlEl.getBoundingClientRect().top : Infinity) - 8;
+        const rightMax = (name === 'dev' ? innerWidth - 8 : $('#rail').getBoundingClientRect().left - 10) - pr.width;
         if (name === 'dev') {
             // The dev menu anchors top-right, under the topbar.
-            pop.style.top = `${clamp(r.bottom + 8, 8, innerHeight - pr.height - 8)}px`;
-            pop.style.left = `${clamp(innerWidth - pr.width - 12, 8, innerWidth - pr.width - 8)}px`;
+            pop.style.top = `${clamp(r.bottom + 8, topMin, Math.max(topMin, botMax - pr.height))}px`;
+            pop.style.left = `${clamp(innerWidth - pr.width - 12, 8, Math.max(8, innerWidth - pr.width - 8))}px`;
             return schedule();
         }
         const right = r.left > innerWidth / 2;
-        pop.style.top = `${clamp(name.startsWith('slot:') ? r.top - pr.height - 8 : right && !name.startsWith('slot') && name !== 'sit' ? r.top : r.bottom + 8, 8, innerHeight - pr.height - 8)}px`;
-        pop.style.left = `${clamp(right && name !== 'sit' ? r.left - pr.width - 10 : r.left, 8, innerWidth - pr.width - 8)}px`;
+        pop.style.top = `${clamp(name.startsWith('slot:') ? r.top - pr.height - 8 : right && !name.startsWith('slot') && name !== 'sit' ? r.top : r.bottom + 8, topMin, Math.max(topMin, botMax - pr.height))}px`;
+        const left = railAnchor ? railAnchor.getBoundingClientRect().left - pr.width - 10 : right && name !== 'sit' ? r.left - pr.width - 10 : r.left;
+        pop.style.left = `${clamp(left, 8, Math.max(8, rightMax))}px`;
         schedule();
     }
     /** P2 command bridge (ICS-205): hovering a leader row brushes their paired drone and
@@ -2091,8 +2723,16 @@ export async function mountConsole(app) {
         }
     }
     function popContent(name) {
+        if (name === 'watch')
+            return `<h3 class="caps">Watch menu</h3>
+      <button class="menu-item" data-act="review">${ui.review ? 'Exit review' : 'After-action review'}</button>
+      <button class="menu-item" data-act="scrub">Incident timeline</button>
+      <button class="menu-item" data-act="pop" data-pop="authority">Authority and airspace</button>
+      <button class="menu-item" data-act="pop" data-pop="agents">TALON activity</button>
+      <button class="menu-item" data-act="pop" data-pop="settings">Display and sound</button>
+      <button class="menu-item" data-act="keys">Keyboard shortcuts</button>`;
         if (name === 'sit')
-            return `<div class="caps" style="padding:4px 8px">Incidents · Encinal Canyon</div><button class="menu-item" data-act="situation" data-sit="random"><span class="chip" style="height:20px;flex:none">ANY</span><span><b>Assign me a situation</b><small>Random pick · the recruiter drill</small></span></button>${SITUATIONS.map((s) => `<button class="menu-item" role="menuitemradio" aria-checked="${s.id === ui.sit}" data-act="situation" data-sit="${s.id}"><span class="chip" style="height:20px;flex:none">${s.sid}</span><span><b>${s.name}</b><small>${s.sub}</small></span></button>`).join('')}`;
+            return `<div class="caps" style="padding:4px 8px">Incidents · Encinal Canyon</div><button class="menu-item" data-act="situation" data-sit="random"><span class="chip" style="height:20px;flex:none">ANY</span><span><b>Assign me a situation</b><small>Random training incident</small></span></button>${SITUATIONS.map((s) => `<button class="menu-item" role="menuitemradio" aria-checked="${s.id === ui.sit}" data-act="situation" data-sit="${s.id}"><span class="chip" style="height:20px;flex:none">${s.sid}</span><span><b>${s.name}</b><small>${s.sub}</small></span></button>`).join('')}`;
         if (name === 'agents') {
             // The One task list: agents with their live lines, then what is waiting on you.
             const ts = talon.state();
@@ -2155,8 +2795,10 @@ export async function mountConsole(app) {
         <div class="legend-row"><svg viewBox="0 0 28 12"><path d="M1 6h26" stroke="var(--map-red)" stroke-width="3" stroke-dasharray="3 3"/></svg>Compromised</div>
         <div class="legend-row"><svg viewBox="0 0 28 12"><circle cx="14" cy="6" r="4" fill="none" stroke="var(--talon)" stroke-width="1.6"/></svg>TALON is pointing here</div>`;
         }
-        if (name === 'authority')
-            return `<h3 class="caps">What TALON may do</h3><p style="margin:0 0 10px;color:var(--text-2);font-size:var(--fs-caption);max-width:320px">TALON never executes on its own initiative. It acts only inside standing orders your agency pre-authorized, and says so each time. Everything else waits for you. Set by the agency administrator.</p>
+        if (name === 'authority') {
+            const psAuth = player.getState();
+            const ver = psAuth.planVersion;
+            return `<h3 class="caps">What TALON may do</h3><p>${esc(sit.meta.tfr?.label ?? 'No exercise airspace restriction supplied.')}</p><p style="margin:0 0 10px;color:var(--text-2);font-size:var(--fs-caption);max-width:320px">TALON never executes on its own initiative. It acts only inside standing orders your agency pre-authorized, and says so each time. Everything else waits for you. Set by the agency administrator.</p>
         <table style="border-collapse:collapse;font-size:var(--fs-caption);width:340px">${[
                 ['Read every feed and sensor', 'Always', ''],
                 ['Model, re-run, draft plans', 'Always', 'Drafts are proposals, never executions'],
@@ -2171,12 +2813,16 @@ export async function mountConsole(app) {
         <div class="caps ghead">Provenance legend</div>
         <p style="margin:0 4px 8px;color:var(--text-2);font-size:var(--fs-caption);max-width:340px"><span class="prov measured"${provTitle('measured')}>mea</span> Measured — direct EO/IR or RAWS sensor telemetry (ground truth) · <span class="prov modeled"${provTitle('modeled')}>mod</span> Modeled — deterministic spread-model projection (subject to wind/fuel drift) · <span class="prov authored"${provTitle('authored')}>aut</span> Authored — exercise scenario baseline or operator-entered</p>
         ${bridgeRows().length ? `<div class="caps ghead">Command bridge · ICS-205 <span style="color:var(--text-3)">— the humans on this incident</span></div>
-        <div class="bridge">${bridgeRows().map((b) => `<div class="brow" data-drone="${esc(b.drone ?? '')}" data-layers="${esc(b.layers ?? '')}">
+        <div class="bridge">${bridgeRows().map((b) => {
+                const synced = ui.takSync.get(takSyncKey(b.id, ver));
+                return `<div class="brow" data-drone="${esc(b.drone ?? '')}" data-layers="${esc(b.layers ?? '')}">
           <div class="bhead"><b>${esc(b.name)}</b><span class="chip" style="height:18px;flex:none">${esc(b.tag)}</span></div>
           <div class="brole">${esc(b.role)} · ${esc(b.where ?? '')}</div>
-          <div class="bnet"><span class="chip" style="height:18px" title="ICS-205 net assignment">${esc(b.net)}${b.freq && b.freq !== '—' ? ` · ${esc(b.freq)}` : ''}</span>${b.drone ? `<span class="chip" style="height:18px" title="Autonomous drone paired to this leader's division — no joystick, a standing order">⟡ ${esc(b.drone)} · ${esc(b.droneJob ?? '')}</span>` : ''}${ui.takSync.has(b.id) ? '<span class="chip" style="height:18px;color:var(--done)">✓ TAK synced</span>' : ''}</div>
-          <div class="bacts"><button class="btn ghost sm" data-act="hail" data-id="${esc(b.id)}" title="Open the patch — TALON ducks while you transmit">${ic('mic', 'xs')}Hail · ${esc(b.net)}</button><button class="btn ghost sm" data-act="takpush" data-id="${esc(b.id)}" title="Push this plan's waypoints and hazard pins to the leader's ATAK tablet">${ic('pin', 'xs')}${ui.takSync.has(b.id) ? 'Synced' : 'Push to TAK'}</button></div>
-        </div>`).join('')}</div><p style="margin:0 4px;color:var(--text-3);font-size:var(--fs-micro)">Hover a leader to see their pairing on the map. Drones are autonomous — the pairing is a standing order, not a pilot.</p>` : ''}`;
+          <div class="bnet"><span class="chip" style="height:18px" title="ICS-205 net assignment">${esc(b.net)}${b.freq && b.freq !== '—' ? ` · ${esc(b.freq)}` : ''}</span>${b.drone ? `<span class="chip" style="height:18px" title="Autonomous drone paired to this leader's division — no joystick, a standing order">⟡ ${esc(b.drone)} · ${esc(b.droneJob ?? '')}</span>` : ''}${synced ? `<span class="chip" style="height:18px;color:var(--done)" title="Simulated local TAK sync (exercise) · ${esc(synced.wall)}">✓ TAK synced (sim · v${ver})</span>` : ''}</div>
+          <div class="bacts"><button class="btn ghost sm" data-act="hail" data-id="${esc(b.id)}" title="Open the patch — TALON ducks while you transmit">${ic('mic', 'xs')}Hail · ${esc(b.net)}</button><button class="btn ghost sm" data-act="takpush" data-id="${esc(b.id)}" title="Simulated local ATAK sync (exercise)">${ic('pin', 'xs')}${synced ? 'Synced (sim)' : 'Push to TAK'}</button></div>
+        </div>`;
+            }).join('')}</div><p style="margin:0 4px;color:var(--text-3);font-size:var(--fs-micro)">Hover a leader to see their pairing on the map. Drones are autonomous — the pairing is a standing order, not a pilot.</p>` : ''}`;
+        }
         if (name === 'settings') {
             const ai = ui.ai;
             const prov = ui.aiProvider ?? ai?.provider ?? 'openai';
@@ -2185,7 +2831,7 @@ export async function mountConsole(app) {
                 ['sound', 'Sound for asks and interrupts', ui.sound],
             ].map(([k, n, v]) => `<div class="lrow" role="switch" tabindex="0" aria-checked="${v}" data-act="setting" data-k="${k}" style="grid-template-columns:1fr auto"><span class="nm">${n}</span><span class="switch"></span></div>`).join('')}
         <div class="airow"><span class="caps">Theme</span><div class="toolseg" role="group" aria-label="Theme posture"><button data-act="theme" data-t="dark" aria-pressed="${themeMode() !== 'daylight'}">EOC Darkroom</button><button data-act="theme" data-t="daylight" aria-pressed="${themeMode() === 'daylight'}">Field High-Lux</button></div></div>
-        <div class="lrow" role="switch" tabindex="0" aria-checked="${engine.getLighting() === 'day'}" data-act="lighting" style="grid-template-columns:1fr auto"><span class="nm">Day lighting<small>Exercise variant</small></span><span class="switch"></span></div>
+        <div class="lrow" role="switch" tabindex="0" aria-checked="${engine.getLighting() === 'day'}" data-act="lighting" style="grid-template-columns:1fr auto"><span class="nm">Scene sun lighting (visual only · L)<small>Simulation illumination only — incident clock fixed</small></span><span class="switch"></span></div>
         <div class="caps ghead">Live model · optional</div>
         <p style="margin:0 0 10px;color:var(--text-2);font-size:var(--fs-caption);max-width:320px">Plug in an API key and TALON's replies come from the model — grounded in the live situation, held by the truth guard, never executing anything. The key stays in this browser (localStorage). No key: scripted replies, unchanged.</p>
         <div class="airow"><span class="caps">Provider</span><div class="toolseg" role="group" aria-label="Provider"><button data-act="aiprovider" data-p="openai" aria-pressed="${prov === 'openai'}">OpenAI-compatible</button><button data-act="aiprovider" data-p="anthropic" aria-pressed="${prov === 'anthropic'}">Anthropic</button></div></div>
@@ -2211,36 +2857,37 @@ export async function mountConsole(app) {
     function updateInsets() {
         const top = $('#topbar').getBoundingClientRect().bottom + 6;
         const dock = $('#dock').getBoundingClientRect();
+        const cards = $('#cards').getBoundingClientRect();
+        const panelEl = $('#panel');
+        const panel = panelEl.getBoundingClientRect();
         const rail = $('#rail').getBoundingClientRect();
-        const expanded = ui.panel;
-        const lane = expanded
-            ? $('#panel').getBoundingClientRect()
-            : rail;
-        const right = innerWidth - lane.left + 6;
-        const bottom = innerHeight - dock.top;
+        const tl = $('#timeline');
+        const tlRect = !tl.hidden ? tl.getBoundingClientRect() : null;
+        const deck = $('#deckPanel');
+        const deckRect = !deck.hidden ? deck.getBoundingClientRect() : null;
+        const leftEdge = Math.min(rail.left, cards.width > 0 ? cards.left : rail.left, panel.width > 0 && !panelEl.classList.contains('shut') ? panel.left : rail.left);
+        const right = innerWidth - leftEdge + 6;
+        const bottom = Math.max(innerHeight - dock.top, tlRect && tlRect.height > 0 ? innerHeight - tlRect.top + 6 : 0, deckRect && deckRect.height > 0 ? Math.min(innerHeight - deckRect.top + 6, Math.round(innerHeight * 0.44)) : 0);
         const calm = app.classList.contains('calm');
-        // Cards and the feed wing track the right lane: the dock's left edge when
-        // expanded, the rail's when collapsed (legacy 68px offset = gap*2 + rail-w2).
-        document.documentElement.style.setProperty('--panel-right-w', `${Math.round(expanded ? innerWidth - lane.left + 12 : 68)}px`);
-        document.documentElement.style.setProperty('--dock-h', `${bottom}px`);
+        const rootStyle = document.documentElement.style;
+        rootStyle.setProperty('--dock-h', `${Math.round(innerHeight - dock.top)}px`);
+        rootStyle.setProperty('--tl-h', tlRect && tlRect.height > 0 ? `${Math.round(dock.top - tlRect.top)}px` : '0px');
+        rootStyle.setProperty('--right-occ', `${Math.round(right)}px`);
         const k = `${Math.round(top)}|${Math.round(right)}|${Math.round(bottom)}|${calm ? 1 : 0}`;
         if (k === insetKey)
             return;
         const first = !insetKey;
         insetKey = k;
-        // Calm mode no longer reserves a phantom left column — the retired left widgets
-        // left a 356px dead strip the map centred into (fixed 2026-11-11).
         engine.setViewInsets({ top, right, bottom, left: 0 }, first ? 0 : 280);
     }
     new ResizeObserver(() => {
         keys.delete('layout');
         schedule();
     }).observe(app);
-    // The dock auto-collapses once when the viewport crosses below the laptop floor
-    // (same breakpoint as the inspector yield) — a deliberate expand at that width sticks.
-    let narrowDocked = innerWidth <= 1360;
+    // Compact auto-collapse below 1120px (e.g. 1024x640) — 1280x720 and 1280x800 keep the unified column open cleanly.
+    let narrowDocked = innerWidth < 1120;
     window.addEventListener('resize', () => {
-        const narrow = innerWidth <= 1360;
+        const narrow = innerWidth < 1120;
         if (narrow && !narrowDocked && ui.panel) {
             ui.panel = false;
             keys.delete('phead');
@@ -2279,8 +2926,10 @@ export async function mountConsole(app) {
             // intermittently never landed — double-rAF deterministically follows the commit.
             requestAnimationFrame(() => requestAnimationFrame(() => {
                 const ta = document.getElementById('dissentText');
-                if (ta && document.activeElement !== ta)
-                    ta.focus();
+                if (ta && document.activeElement !== ta) {
+                    ta.focus({ preventScroll: true });
+                    ta.setSelectionRange(ta.value.length, ta.value.length);
+                }
             }));
             return;
         }
@@ -2292,8 +2941,13 @@ export async function mountConsole(app) {
             row.style.borderColor = 'var(--done)';
             row.style.background = 'color-mix(in srgb, var(--done) 14%, var(--surface-raised))';
             row.style.boxShadow = 'inset 0 1px 0 color-mix(in srgb, var(--done) 30%, transparent)';
+            const cap = { runId: ui.runId, sitId: ui.sit, targetTalon: talon };
             setTimeout(() => {
                 latching = false;
+                if (talon !== cap.targetTalon || ui.runId !== cap.runId || ui.sit !== cap.sitId || !canDecide()) {
+                    row.classList.remove('is-latching');
+                    return;
+                }
                 commitAnswer(itemId, opt, note);
             }, 180);
             return;
@@ -2301,22 +2955,69 @@ export async function mountConsole(app) {
         commitAnswer(itemId, opt, note);
     }
     function commitAnswer(itemId, opt, note) {
-        const r = talon.answer(itemId, opt.id, note);
+        const tNow = player.getTime();
+        const liveTa = document.getElementById('dissentText');
+        const wasDissent = ui.dissent?.item === itemId;
+        const resolvedNote = note ?? (wasDissent ? (liveTa?.value ?? ui.dissentDrafts.get(draftKey(itemId, opt.id)) ?? '') : undefined);
+        const r = talon.answer(itemId, opt.id, resolvedNote);
+        if (!r.ok) {
+            const preserved = resolvedNote ?? '';
+            if ((wasDissent || preserved) && !player.answerOf(itemId, tNow)) {
+                const it = talon.item(itemId);
+                ui.expiredDissent = {
+                    runId: ui.runId,
+                    sitId: ui.sit,
+                    itemId,
+                    title: it ? talon.text(it.title, tNow) : itemId,
+                    optionLabel: talon.text(opt.label, tNow),
+                    note: preserved,
+                    expiredAt: tNow,
+                    reason: r.reason ?? 'Decision window expired — late response was not recorded.',
+                };
+            }
+            ui.dissent = null;
+            if (!talon.state(tNow).open.some((o) => o.item.id === itemId)) {
+                const c = itemAiControllers.get(itemId);
+                if (c) {
+                    try {
+                        c.abort();
+                    }
+                    catch { /* ignore */ }
+                    activeAiControllers.delete(c);
+                    itemAiControllers.delete(itemId);
+                }
+            }
+            keys.delete('cards');
+            schedule();
+            return toast(r.reason ?? 'Could not record that.', 'needs');
+        }
+        const c = itemAiControllers.get(itemId);
+        if (c) {
+            try {
+                c.abort();
+            }
+            catch { /* ignore */ }
+            activeAiControllers.delete(c);
+            itemAiControllers.delete(itemId);
+        }
         ui.dissent = null;
-        if (!r.ok)
-            return toast(r.reason ?? 'Could not record that.');
+        ui.dissentDrafts.delete(draftKey(itemId, opt.id));
+        if (ui.expiredDissent?.itemId === itemId)
+            ui.expiredDissent = null;
         if (ui.cardFocus === itemId)
             ui.cardFocus = null; // the promoted item resolved
+        if (ui.lockedFocusId === itemId)
+            ui.lockedFocusId = null;
         ui.lastSeen = player.getTime();
         ui.lastDecisionT = player.getTime(); // P5: the Δ-since anchor for the next card
         if (ui.hold?.id === itemId)
-            ui.hold = null;
+            startPlay();
         // P2 ground link: a committed gate that names field executors pushes its geometry to
         // their ATAK tablets — the center-to-ground handoff is a receipt, not a radio hope.
         const gate = talon.item(itemId)?.gate;
-        if (gate?.owns || gate?.reqs)
+        if ((opt.effect?.kind === 'authorize' || opt.effect?.kind === 'approve') && (gate?.owns || gate?.reqs))
             toast('✓ Ground link · ATAK — waypoints and hazard pins pushed to the field teams on this plan.');
-        toast(`${opt.toggle ? 'Proposal edited' : 'Recorded'}: ${opt.label}`);
+        toast(`${opt.toggle ? 'Proposal edited' : 'Recorded'}: ${talon.text(opt.label, player.getTime())}`);
     }
     // A refusal you can feel: typed approvals and unknown calls bounce the composer.
     const shakeField = () => {
@@ -2337,8 +3038,13 @@ export async function mountConsole(app) {
             el.hidden = true;
         }, 4000);
     }
-    function command(text) {
+    function command(text, spoken = false, opts) {
         const ps = player.getState();
+        const tsNow = talon.state(ps.t);
+        const mine = tsNow.open.filter((o) => !o.item.reraise);
+        const activeFocus = focusItem(mine);
+        const boundItemId = opts?.itemId ?? activeFocus?.item.id;
+        const reqSeq = ++ui.whyReqSeq;
         const st = engine.getFieldStats();
         const facts = { acres: st ? st.reachedArea / 4046.86 : undefined, threatened: st?.threatened, destroyed: st?.destroyed, phase: SITUATIONS.find((s) => s.id === ui.sit)?.name ?? '', wall: sit.meta.epoch ? player.wallClock(ps.t) : fmtT(ps.t), units: ps.units, boards: { evac: player.boardAt('evac') }, lastSeen: ui.lastSeen };
         ui.lastSeen = ps.t;
@@ -2346,41 +3052,168 @@ export async function mountConsole(app) {
         // and while a statutory gate is open the refusal names the governance rule (F3).
         if (/^(approve|authori[sz]e|reject|confirm|dismiss|yes|no|ok)\b/.test(text.trim().toLowerCase())) {
             shakeField();
-            if (ps.gate?.open || talon.state(ps.t).open.some((o) => o.item.gate))
+            if (ps.gate?.open || tsNow.open.some((o) => o.item.gate))
                 showGateCallout();
         }
+        const isWhy = /\b(why|reason|explain|how come|basis)\b/i.test(text);
+        const targetIt = boundItemId ? talon.item(boundItemId) : null;
         if (ui.ai?.key) {
             // Live model: the operator's message goes on the record now; the model answers
             // through the adapter — grounded in the snapshot, held by the truth guard.
-            talon.command(text, facts, ps.t, { scripted: false });
-            const agent = createTalonAgent(talon, player, ui.ai, {
-                onItem: () => keys.clear(),
-                onMessage: (unit) => setTimeout(() => { talon.crewReply(unit, `${unit}: Copy.`); keys.delete('now'); schedule(); }, 2500),
-                onFocus: (ev) => { ui.hoverEv = { ev, label: ev[0]?.label ?? '' }; showOnMap(ev); setTimeout(() => { ui.hoverEv = null; keys.delete('att'); schedule(); }, 4500); },
+            // Bind request seq & itemId so a late reply never overwrites a newer selection.
+            talon.command(text, facts, ps.t, { scripted: false, itemId: boundItemId });
+            const reqItemId = boundItemId;
+            let itemSeq = 0;
+            if (isWhy && reqItemId) {
+                itemSeq = (ui.whyItemSeq.get(reqItemId) ?? 0) + 1;
+                ui.whyItemSeq.set(reqItemId, itemSeq);
+                const prevCtrl = itemAiControllers.get(reqItemId);
+                if (prevCtrl) {
+                    try {
+                        prevCtrl.abort();
+                    }
+                    catch { /* ignore */ }
+                    activeAiControllers.delete(prevCtrl);
+                    itemAiControllers.delete(reqItemId);
+                }
+            }
+            const cap = {
+                reqSeq,
+                itemSeq,
+                runId: ui.runId,
+                sitId: ui.sit,
+                itemId: reqItemId,
+                routeAtSend: ps.primary,
+                targetTalon: talon,
+                isWhy,
+            };
+            const ctrl = new AbortController();
+            activeAiControllers.add(ctrl);
+            if (cap.isWhy && cap.itemId)
+                itemAiControllers.set(cap.itemId, ctrl);
+            const isValid = () => !ctrl.signal.aborted
+                && talon === cap.targetTalon
+                && ui.runId === cap.runId
+                && ui.sit === cap.sitId
+                && !ui.review
+                && !ui.recordMode
+                && (!cap.itemId || talon.state(player.getTime()).open.some((o) => o.item.id === cap.itemId));
+            const testFetcher = window.__sentinelTestFetcher;
+            const agent = createTalonAgent(talon, player, { ...ui.ai, fetcher: testFetcher ?? ui.ai.fetcher }, {
+                onItem: () => {
+                    if (!isValid())
+                        return;
+                    keys.clear();
+                },
+                onMessage: (unit) => {
+                    if (!isValid())
+                        return;
+                    setTimeout(() => {
+                        if (!isValid())
+                            return;
+                        talon.crewReply(unit, `${unit}: Copy.`);
+                        keys.delete('now');
+                        schedule();
+                    }, 2500);
+                },
+                onFocus: (ev) => {
+                    if (!isValid())
+                        return;
+                    if (cap.reqSeq !== ui.whyReqSeq)
+                        return;
+                    const curFocus = focusItem(talon.state(player.getTime()).open.filter((o) => !o.item.reraise))?.item.id;
+                    if (cap.itemId && (!curFocus || curFocus !== cap.itemId))
+                        return;
+                    if (cap.itemId && cap.isWhy && ui.whyItemSeq.get(cap.itemId) !== cap.itemSeq)
+                        return;
+                    if (cap.itemId && targetIt?.compare && cap.routeAtSend !== player.getState().primary)
+                        return;
+                    ui.hoverEv = { ev, label: ev[0]?.label ?? '' };
+                    showOnMap(ev);
+                    setTimeout(() => {
+                        if (talon !== cap.targetTalon || ui.runId !== cap.runId || ui.sit !== cap.sitId)
+                            return;
+                        ui.hoverEv = null;
+                        keys.delete('att');
+                        schedule();
+                    }, 4500);
+                },
             });
-            void agent.ask(text, facts).then(() => { keys.delete('now'); schedule(); });
+            void agent.ask(targetIt ? `[About item "${talon.text(targetIt.title, ps.t)}"] ${text}` : text, facts, reqItemId ? { itemId: reqItemId, agent: targetIt?.agent } : undefined, { signal: ctrl.signal, isValid }).then((reply) => {
+                if (!isValid())
+                    return;
+                if (cap.isWhy && cap.itemId && typeof reply === 'string' && reply.trim()) {
+                    const openNow = talon.state(player.getTime()).open.some((o) => o.item.id === cap.itemId);
+                    const seqCurrent = ui.whyItemSeq.get(cap.itemId) === cap.itemSeq;
+                    const routeCurrent = !targetIt?.compare || cap.routeAtSend === player.getState().primary;
+                    if (openNow && seqCurrent && routeCurrent) {
+                        const itNow = talon.item(cap.itemId);
+                        const tNow = player.getTime();
+                        const rAt = itNow ? player.resolveRef(itNow.at, tNow) : tNow;
+                        const bullets = reply
+                            .split(/\n+/)
+                            .map((s) => s.replace(/^[\s•\-*]+/, '').trim())
+                            .filter(Boolean);
+                        ui.whyCache.set(cap.itemId, {
+                            itemId: cap.itemId,
+                            title: itNow ? talon.text(itNow.title, tNow) : cap.itemId,
+                            raisedAt: Number.isFinite(rAt) ? rAt : tNow,
+                            bullets: bullets.length ? bullets : [reply.trim()],
+                            evidence: itNow?.evidence,
+                            routeAtSend: cap.routeAtSend,
+                            seq: cap.itemSeq,
+                        });
+                    }
+                }
+                keys.delete('now');
+                keys.delete('cards');
+                schedule();
+            }).finally(() => {
+                activeAiControllers.delete(ctrl);
+                if (cap.itemId && itemAiControllers.get(cap.itemId) === ctrl) {
+                    itemAiControllers.delete(cap.itemId);
+                }
+            });
             ui.panel = true;
             ui.tab = 'now';
             keys.delete('now');
             return schedule();
         }
-        const res = talon.command(text, facts, ps.t);
+        const scriptedCap = { runId: ui.runId, sitId: ui.sit, targetTalon: talon };
+        const res = talon.command(text, facts, ps.t, { itemId: boundItemId });
+        if (isWhy && res.itemId && res.bullets?.length) {
+            const target = talon.item(res.itemId);
+            const rAt = target ? player.resolveRef(target.at, ps.t) : ps.t;
+            ui.whyCache.set(res.itemId, { itemId: res.itemId, title: res.targetLabel ?? (target ? talon.text(target.title, ps.t) : res.reply), raisedAt: Number.isFinite(rAt) ? rAt : ps.t, bullets: res.bullets, evidence: res.evidence, routeAtSend: ps.primary });
+            keys.delete('cards');
+        }
+        if (spoken && ui.sound && 'speechSynthesis' in window) {
+            const brief = [res.reply, res.bullets?.[0]].filter(Boolean).join(' ');
+            window.speechSynthesis.speak(new SpeechSynthesisUtterance(brief));
+        }
         if (/^No unit or TALON agent called/.test(res.reply ?? ''))
             shakeField();
         if (res.evidence?.length) {
-            ui.hoverEv = { ev: res.evidence, label: res.evidence[0].label };
-            setTimeout(() => {
-                ui.hoverEv = null;
-                keys.delete('att');
-                schedule();
-            }, 4500);
-            showOnMap(res.evidence);
+            const curFocus = focusItem(talon.state(player.getTime()).open.filter((o) => !o.item.reraise))?.item.id;
+            if (!boundItemId || !curFocus || curFocus === boundItemId) {
+                ui.hoverEv = { ev: res.evidence, label: res.evidence[0].label };
+                setTimeout(() => {
+                    if (talon !== scriptedCap.targetTalon || ui.runId !== scriptedCap.runId || ui.sit !== scriptedCap.sitId)
+                        return;
+                    ui.hoverEv = null;
+                    keys.delete('att');
+                    schedule();
+                }, 4500);
+                showOnMap(res.evidence);
+            }
         }
         if (res.open === 'review')
             setReview(true);
         if (res.to) {
             const unit = res.to;
             setTimeout(() => {
+                if (talon !== scriptedCap.targetTalon || ui.runId !== scriptedCap.runId || ui.sit !== scriptedCap.sitId || ui.review || ui.recordMode)
+                    return;
                 talon.crewReply(unit, `${unit}: Copy. ${/hold|stay/i.test(text) ? 'Holding.' : 'Will do.'}`);
                 keys.delete('now');
                 schedule();
@@ -2391,7 +3224,11 @@ export async function mountConsole(app) {
         schedule();
     }
     function setReview(on) {
+        if (!on && ui.recordMode)
+            return;
         stopPlay();
+        if (on)
+            abortAllAiRequests();
         ui.review = on;
         if (on)
             ui.panel = true; // the review lives in the chat card — open it there
@@ -2404,12 +3241,22 @@ export async function mountConsole(app) {
         keys.clear();
         schedule();
     }
-    let rec = null;
+    // ------------------------------------------------------------------ voice (Web Speech API where available)
+    function voiceFallback(reason) {
+        ui.panel = true;
+        ui.tab = 'now';
+        toast(reason + ' Choose a suggested question or type a command.');
+        schedule();
+    }
     function toggleVoice() {
         const W = window;
         const Ctor = W.SpeechRecognition ?? W.webkitSpeechRecognition;
+        if (ui.micMuted) {
+            ui.micMuted = false;
+            store.set('micMuted', false);
+        }
         if (!Ctor)
-            return toast('Voice needs the Web Speech API — Chrome or Edge. This browser does not expose it, so type instead (/,');
+            return voiceFallback('Voice input is unavailable in this browser.');
         if (ui.listening) {
             if (rec)
                 return rec.stop();
@@ -2425,20 +3272,23 @@ export async function mountConsole(app) {
         catch (err) {
             return toast(`Voice unavailable: ${err.message}`);
         }
+        window.speechSynthesis?.cancel();
         rec.lang = 'en-US';
         rec.onresult = (e) => {
             const text = e.results[0][0].transcript;
             $('#cmd').value = text;
-            command(text);
+            command(text, true);
             $('#cmd').value = '';
+            ui.cmdDrafts.delete(cmdDraftKey());
         };
         rec.onerror = (e) => {
             ui.listening = false;
             const why = e.error === 'not-allowed' ? 'microphone permission was denied' : e.error === 'no-speech' ? 'no speech heard' : e.error ?? 'unavailable';
-            toast(`Voice stopped — ${why}.`);
+            voiceFallback(`Voice stopped · ${why}.`);
             schedule();
         };
         rec.onend = () => {
+            rec = null;
             ui.listening = false;
             const inp = $('#cmd');
             if (inp)
@@ -2446,11 +3296,19 @@ export async function mountConsole(app) {
             schedule();
         };
         ui.listening = true;
-        ui.panel = true;
+        ui.deckPanel = null;
+        ui.tab = 'now';
         const inp = $('#cmd');
         if (inp)
             inp.placeholder = 'Listening…';
-        rec.start();
+        try {
+            rec.start();
+        }
+        catch {
+            ui.listening = false;
+            rec = null;
+            voiceFallback('Microphone unavailable.');
+        }
         schedule();
     }
     // ------------------------------------------------------------------ onboarding & shortcuts
@@ -2465,7 +3323,7 @@ export async function mountConsole(app) {
         $('#overlay .btn.primary').focus();
     }
     function shortcuts() {
-        const rows = [['1 – 3', 'Answer the card TALON is asking'], ['Alt+1 / Alt+2', 'Promote a queued card to the focus'], ['/', 'Type to TALON'], ['V', 'Voice command'], ['M', 'Mic — on the net / muted'], ['Q / W / E', 'Doctrinal dissent chips (in the dissent box)'], ['T', 'TALON chat — thread, log, review'], ['R', 'After-action review'], ['C', '2D / 3D map'], ['L', 'Day / night'], ['I', 'Drone feed · IR / EO sensor'], ['Ctrl+Shift+D', 'Dev menu — situations, phases, harness'], ['Esc', 'Close chat, popovers, highlight'], ['Space', 'Exercise clock (harness)'], ['.', 'Next beat (harness)']];
+        const rows = [['1 – 3', 'Answer the card TALON is asking'], ['Alt+1 / Alt+2', 'Promote a queued card to the focus'], ['/', 'Type to TALON'], ['V', 'Voice command'], ['M', 'Mic — on the net / muted'], ['T', 'TALON chat — thread, log, summary'], ['R', 'After-action review'], ['C', '2D / 3D map'], ['L', 'Day / night'], ['I', 'Drone feed · IR / EO sensor'], ['Ctrl+Shift+D', 'Dev menu — situations, phases, harness'], ['Esc', 'Close chat, popovers, highlight'], ['Space', 'Exercise clock (harness)'], ['.', 'Next beat (harness)']];
         $('#overlay').innerHTML = `<div class="scrim" data-act="overlay-close"><div class="modal glass" role="dialog" aria-label="Keyboard shortcuts"><h2>Shortcuts</h2><div class="keys">${rows.map(([k, d]) => `<span class="kbd">${k}</span><span>${d}</span>`).join('')}</div><div class="row"><button class="btn primary" data-act="overlay-close">Done</button></div></div></div>`;
     }
     // ------------------------------------------------------------------ input wiring
@@ -2516,7 +3374,11 @@ export async function mountConsole(app) {
         if (!a || a.disabled)
             return;
         const d = a.dataset;
+        if (ui.pop === 'watch' && a.closest('#pop') && d.act !== 'pop')
+            closePop();
         switch (d.act) {
+            case 'voice':
+                return toggleVoice();
             case 'pop':
                 return ui.pop === d.pop ? closePop() : openPop(d.pop, a);
             case 'resume-record':
@@ -2525,7 +3387,7 @@ export async function mountConsole(app) {
                 return;
             case 'return-live':
                 closePop();
-                void returnLive();
+                void (ui.bookmark ? returnLive() : runPreemption());
                 return;
             case 'situation': {
                 const target = d.sit === 'random' ? SITUATIONS[Math.floor(Math.random() * SITUATIONS.length)].id : d.sit;
@@ -2549,13 +3411,71 @@ export async function mountConsole(app) {
                 return schedule();
             }
             case 'panel': {
-                // The dock toggles expanded ↔ collapsed; on expand the thread tabs get focus.
+                // The dock toggles expanded ↔ collapsed; restores yielded deck bay when collapsed on constrained screens.
                 ui.panel = !ui.panel;
-                if (ui.panel)
+                if (ui.panel) {
+                    if (!canCoexistDeckAndPanel())
+                        saveAndYieldDeck();
                     setTimeout(() => $('#ptabs button')?.focus(), 30);
+                }
+                else {
+                    restoreYieldedDeck();
+                }
                 keys.delete('phead');
                 return schedule();
             }
+            case 'widesplit':
+                ui.wideSplit = !ui.wideSplit;
+                store.set('wideSplit', ui.wideSplit);
+                if (ui.wideSplit && ui.deckPanel && !canCoexistDeckAndPanel())
+                    saveAndYieldDeck();
+                keys.delete('phead');
+                keys.delete('cards');
+                return schedule();
+            case 'threadexpand':
+                ui.threadExpanded = !ui.threadExpanded;
+                keys.delete('phead');
+                keys.delete('now');
+                keys.delete('ustrip');
+                return schedule();
+            case 'focusgate': {
+                ui.tab = 'now';
+                ui.threadExpanded = false;
+                keys.delete('phead');
+                keys.delete('now');
+                keys.delete('ustrip');
+                keys.delete('cards');
+                render();
+                const target = $('#cards')?.querySelector('.card .opt:not(:disabled), .card button:not(:disabled), .card h2, .card h1');
+                if (target) {
+                    if ((target.tagName === 'H2' || target.tagName === 'H1') && !target.hasAttribute('tabindex'))
+                        target.setAttribute('tabindex', '-1');
+                    target.focus({ preventScroll: true });
+                    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }
+                return;
+            }
+            case 'focusurgent': {
+                const ta = document.getElementById('dissentText');
+                if (ta && ui.dissent)
+                    ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), ta.value);
+                ui.dissent = null;
+                ui.tab = 'now';
+                ui.threadExpanded = false;
+                if (d.item) {
+                    ui.cardFocus = d.item;
+                    ui.lockedFocusId = d.item;
+                }
+                keys.delete('phead');
+                keys.delete('cards');
+                keys.delete('ustrip');
+                keys.delete('now');
+                return schedule();
+            }
+            case 'dismiss-expired-dissent':
+                ui.expiredDissent = null;
+                keys.delete('cards');
+                return schedule();
             case 'scrub':
                 ui.replay = !ui.replay;
                 return schedule();
@@ -2566,11 +3486,27 @@ export async function mountConsole(app) {
                 keys.delete('now');
                 closePop();
                 return schedule();
-            case 'tab':
-                ui.tab = d.tab;
+            case 'tab': {
+                const nextTab = d.tab;
+                if (ui.dissent && (nextTab === 'review' || (nextTab !== 'now' && !isWideSplit()))) {
+                    const ta = document.getElementById('dissentText');
+                    if (ta)
+                        ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), ta.value);
+                    ui.dissent = null;
+                    keys.delete('cards');
+                }
+                ui.tab = nextTab;
+                if (ui.tab !== 'review' && !ui.review && player.hindsight) {
+                    player.hindsight = false;
+                }
+                if (ui.tab !== 'review' && !ui.review && player.getTime() < ui.liveT - 0.05) {
+                    player.setTime(ui.liveT);
+                }
                 keys.delete('now');
                 keys.delete('phead');
+                keys.delete('ustrip');
                 return schedule();
+            }
             case 'logagent':
                 ui.logAgent = d.agent;
                 keys.delete('now');
@@ -2580,7 +3516,9 @@ export async function mountConsole(app) {
             case 'promote':
                 // F2: bring a queued "Also waiting" item into the focus card (a view preference).
                 ui.cardFocus = d.item;
+                ui.lockedFocusId = d.item;
                 keys.delete('cards');
+                keys.delete('ustrip');
                 return schedule();
             case 'lens': {
                 // Counterfactual time lens: focus a spread-model horizon on the map (view state).
@@ -2591,17 +3529,57 @@ export async function mountConsole(app) {
                 return schedule();
             }
             case 'deck': {
-                ui.deckPanel = ui.deckPanel === d.cat ? null : d.cat;
+                if (ui.deckPanel && ui.deckPanel !== d.cat)
+                    captureDeckScroll();
+                if (ui.deckPanel === d.cat) {
+                    captureDeckScroll();
+                    ui.deckPanel = null;
+                    if (ui.savedPanelBeforeDeck) {
+                        ui.savedPanelBeforeDeck = false;
+                        ui.panel = true;
+                    }
+                }
+                else {
+                    ui.deckPanel = d.cat;
+                    ui.savedDeckCat = null;
+                    if (ui.panel && !canCoexistDeckAndPanel()) {
+                        ui.savedPanelBeforeDeck = true;
+                        ui.panel = false;
+                    }
+                }
                 keys.delete('deck');
+                keys.delete('phead');
                 drawTether();
                 return schedule();
             }
-            case 'cutack':
-                ui.cutAcked = true;
+            case 'cutack': {
+                if (!canDecide()) {
+                    toast('Read-only history: return to Live to acknowledge.');
+                    return;
+                }
+                const ps = player.getState();
+                const hz = cutHazardState(ps, talon.state(ps.t));
+                if (!hz.live || hz.acked)
+                    return;
+                const wall = sit.meta.epoch ? player.wallClock(ps.t) : fmtT(ps.t);
+                ui.hazardAcks.push({ runId: ui.runId, sitId: ui.sit, eventKey: hz.eventKey, revision: hz.revision, at: ps.t, wall, by: 'A. Rao · Operator', label: hz.label });
+                talon.recordAck(`Acknowledged · ${hz.label}`, `${wall} · ${hz.eventKey} (${hz.revision})`, ps.t);
+                toast(`Acknowledged: ${hz.label}`);
                 keys.delete('cards');
+                keys.delete('now');
+                keys.delete('rail');
+                keys.delete('deck');
+                keys.delete('ustrip');
                 return schedule();
+            }
             case 'deckclose':
+                captureDeckScroll();
                 ui.deckPanel = null;
+                if (ui.savedPanelBeforeDeck) {
+                    ui.savedPanelBeforeDeck = false;
+                    ui.panel = true;
+                    keys.delete('phead');
+                }
                 keys.delete('deck');
                 return schedule();
             case 'probe-close':
@@ -2649,7 +3627,10 @@ export async function mountConsole(app) {
                 const ta = document.getElementById('dissentText');
                 if (ta) {
                     ta.value = ta.value ? `${ta.value} ${d.text}` : d.text ?? '';
-                    ta.focus();
+                    if (ui.dissent)
+                        ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), ta.value);
+                    ta.focus({ preventScroll: true });
+                    ta.setSelectionRange(ta.value.length, ta.value.length);
                 }
                 return;
             }
@@ -2694,15 +3675,29 @@ export async function mountConsole(app) {
                     schedule();
                 }
                 toast(`Patching you to ${b.name} on ${b.net} — TALON ducks while you transmit.`);
-                window.setTimeout(() => toast(`${b.tag.split('·')[0].trim()} · “${b.radio}”`), 3800);
+                const capRunId = ui.runId;
+                const capSitId = ui.sit;
+                window.setTimeout(() => {
+                    if (ui.runId !== capRunId || ui.sit !== capSitId)
+                        return;
+                    toast(`${b.tag.split('·')[0].trim()} · “${b.radio}”`);
+                }, 3800);
                 return;
             }
             case 'takpush': {
                 const b = bridgeRows().find((x) => x.id === d.id);
                 if (!b)
                     return;
-                ui.takSync.add(d.id);
-                toast(`✓ Route and hazard pins synced to ${b.name}'s ATAK tablet${b.unit ? ` (${b.unit})` : ''}.`);
+                const ps = player.getState();
+                const wall = sit.meta.epoch ? player.wallClock(ps.t) : fmtT(ps.t);
+                ui.takSync.set(takSyncKey(d.id, ps.planVersion), {
+                    at: ps.t,
+                    wall,
+                    route: ps.primary,
+                    version: ps.planVersion,
+                    simulated: true,
+                });
+                toast(`Simulated TAK sync · ${b.name} (${ps.primary ?? 'no route'}, v${ps.planVersion}). Local exercise record only — no external ATAK link.`);
                 if (ui.pop === 'authority')
                     openPop('authority', document.querySelector('[data-pop="authority"]'));
                 else {
@@ -2711,6 +3706,10 @@ export async function mountConsole(app) {
                 }
                 return;
             }
+            case 'suggest-toggle':
+                ui.suggestOpen = !ui.suggestOpen;
+                keys.delete('phead');
+                return schedule();
             case 'route': {
                 const r = player.setActiveRoute(d.route);
                 toast(r === 'primary' ? 'Proposal edited: new primary egress.' : r === 'draft' ? 'Draft staged next to the committed plan.' : 'Already the primary egress.');
@@ -2719,9 +3718,9 @@ export async function mountConsole(app) {
             case 'why': {
                 const it = talon.item(d.item);
                 if (it) {
-                    ui.panel = true;
                     ui.tab = 'now';
-                    command('why');
+                    ui.threadExpanded = false;
+                    command('why', false, { itemId: it.id });
                 }
                 return;
             }
@@ -2736,6 +3735,7 @@ export async function mountConsole(app) {
                 ui.tab = 'now';
                 const inp = $('#cmd');
                 inp.value = `${d.q ?? ''} `;
+                ui.cmdDrafts.set(cmdDraftKey(), inp.value);
                 inp.focus();
                 return schedule();
             }
@@ -2759,6 +3759,7 @@ export async function mountConsole(app) {
                 ui.tab = 'now';
                 const inp = $('#cmd');
                 inp.value = `@${d.unit} `;
+                ui.cmdDrafts.set(cmdDraftKey(), inp.value);
                 inp.focus();
                 return schedule();
             }
@@ -2808,18 +3809,31 @@ export async function mountConsole(app) {
                 store.set('intro', true);
                 $('#overlay').innerHTML = '';
                 return;
-            case 'play':
-                return ui.playing ? stopPlay() : startPlay();
-            case 'speed':
+            case 'play': {
+                ui.playing ? stopPlay() : startPlay();
+                const popEl = document.getElementById('pop');
+                if (ui.pop === 'dev' && popEl)
+                    popEl.innerHTML = popContent('dev');
+                return;
+            }
+            case 'speed': {
                 ui.speed = ui.speed >= 4 ? 0.5 : ui.speed * 2;
+                const popEl = document.getElementById('pop');
+                if (ui.pop === 'dev' && popEl)
+                    popEl.innerHTML = popContent('dev');
                 return schedule();
+            }
             case 'beat':
                 return nextBeat();
-            case 'autopilot':
+            case 'autopilot': {
                 ui.autopilot = !ui.autopilot;
                 player.autopilot = ui.autopilot;
                 toast(ui.autopilot ? 'Exercise autopilot on: the script takes the operator’s decisions.' : 'Exercise autopilot off: you decide.');
+                const popEl = document.getElementById('pop');
+                if (ui.pop === 'dev' && popEl)
+                    popEl.innerHTML = popContent('dev');
                 return schedule();
+            }
             case 'aiprovider':
                 ui.aiProvider = d.p;
                 return schedule();
@@ -2843,6 +3857,7 @@ export async function mountConsole(app) {
                 // P3 tri-state presence: click releases a transmit first (a hail or V can duck),
                 // else cycles the ears. Mute never touches the radio or TALON's voice output.
                 if (ui.listening) {
+                    rec?.stop();
                     ui.listening = false;
                     keys.delete('rail');
                     schedule();
@@ -2874,10 +3889,12 @@ export async function mountConsole(app) {
                 a.setAttribute('aria-checked', String(ui[k]));
                 return;
             }
-            case 'lighting':
-                engine.setLighting(engine.getLighting() === 'day' ? 'night' : 'day', 1400);
-                a.setAttribute('aria-checked', String(engine.getLighting() !== 'day'));
+            case 'lighting': {
+                const next = engine.getLighting() === 'day' ? 'night' : 'day';
+                engine.setLighting(next, 1400);
+                a.setAttribute('aria-checked', String(next === 'day'));
                 return;
+            }
             case 'view':
                 return engine.setCamera(engine.getCameraMode() === 'perspective' ? 'topdown' : 'perspective', 1200);
             case 'zoomin':
@@ -2947,6 +3964,18 @@ export async function mountConsole(app) {
         tip.style.left = `${r.left - tip.offsetWidth - 10}px`;
         tip.classList.add('on');
     });
+    $('#cards').addEventListener('input', (e) => {
+        const ta = e.target.closest('#dissentText');
+        if (!ta || !ui.dissent)
+            return;
+        ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), ta.value);
+    });
+    $('#composer').addEventListener('input', (e) => {
+        const inp = e.target.closest('#cmd');
+        if (!inp)
+            return;
+        ui.cmdDrafts.set(cmdDraftKey(), inp.value);
+    });
     $('#composer').addEventListener('submit', (e) => {
         e.preventDefault();
         const inp = $('#cmd');
@@ -2954,6 +3983,7 @@ export async function mountConsole(app) {
             return;
         command(inp.value);
         inp.value = '';
+        ui.cmdDrafts.delete(cmdDraftKey());
     });
     $('#suggest').addEventListener('click', (e) => {
         const b = e.target.closest('[data-say]');
@@ -3048,41 +4078,44 @@ export async function mountConsole(app) {
             return;
         }
         // F2: Alt+N promotes the Nth "Also waiting" row into the focus card. Never while a P0
-        // life-safety interrupt preempts, and never while typing.
-        if (ev.altKey && !ev.metaKey && !ev.ctrlKey && /^[1-9]$/.test(ev.key) && !tgt.closest('input, textarea')) {
+        // life-safety interrupt preempts, never while typing, and only when the promote control is visibly actionable.
+        if (ev.altKey && !ev.metaKey && !ev.ctrlKey && /^[1-9]$/.test(ev.key) && !tgt.closest('input, textarea, select, [contenteditable="true"]')) {
+            if (!canDecide() || isBlockingChromeOpen() || ui.dissent || !isCardsSurfaceVisible())
+                return;
             const mine = talon.state().open.filter((o) => !o.item.reraise);
             if (!mine.length || mine[0].item.level === 'interrupt')
                 return;
             const focus = focusItem(mine);
+            if (!focus)
+                return;
             const o = mine.filter((x) => x !== focus)[Number(ev.key) - 1];
-            if (o) {
-                ev.preventDefault();
-                ui.cardFocus = o.item.id;
-                keys.delete('cards');
-                schedule();
-            }
+            if (!o)
+                return;
+            const promoteBtn = app.querySelector(`[data-act="promote"][data-item="${o.item.id}"]`);
+            if (!isElementVisiblyActionable(promoteBtn))
+                return;
+            ev.preventDefault();
+            ui.cardFocus = o.item.id;
+            ui.lockedFocusId = o.item.id;
+            keys.delete('cards');
+            keys.delete('ustrip');
+            schedule();
             return;
         }
-        if (tgt.closest('input, textarea') || ev.metaKey || ev.ctrlKey || ev.altKey) {
-            // Glove flow: dissent box open + empty note → Q/W/E drops a doctrinal reason. Focus
-            // stays in the note (F-01): jumping to the record button turned the rest of the
-            // operator's prose into global single-key commands.
-            if (tgt.id === 'dissentText' && ui.dissent && !tgt.value && (ev.key === 'q' || ev.key === 'w' || ev.key === 'e')) {
+        if (tgt.closest('input, textarea, select, [contenteditable="true"]') || ev.metaKey || ev.ctrlKey || ev.altKey) {
+            if (tgt.id === 'dissentText' && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && ui.dissent) {
                 ev.preventDefault();
-                const chip = DISSENT_CHIPS[{ q: 0, w: 1, e: 2 }[ev.key.toLowerCase()]];
-                tgt.value = chip[1];
-                tgt.focus();
-                return;
-            }
-            if (tgt.id === 'dissentText' && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && ui.dissent)
                 answer(ui.dissent.item, ui.dissent.option, tgt.value);
+            }
             return;
         }
         // F-01 (2026-11-06 audit): while the dissent box is open it owns the keyboard. A
         // stranded focus (body, buttons) must never turn prose into global commands —
         // printable characters route into the note, everything else is dead until the box
         // closes. Escape (handled above), Tab, and button-activation keys stay live.
-        if (ui.dissent && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key !== 'Escape' && ev.key !== 'Tab') {
+        const dissentTa = document.getElementById('dissentText');
+        const dissentVisible = !!dissentTa && !$('#cards')?.hidden && dissentTa.getClientRects().length > 0;
+        if (ui.dissent && !isBlockingChromeOpen() && dissentVisible && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key !== 'Escape' && ev.key !== 'Tab') {
             const ae = document.activeElement;
             const onButton = ae?.tagName === 'BUTTON';
             const safeOnButton = ev.key === 'Enter' || ev.key === ' ' || ev.key.startsWith('Arrow') || ev.key === 'Home' || ev.key === 'End';
@@ -3091,11 +4124,12 @@ export async function mountConsole(app) {
                 const ta = document.getElementById('dissentText');
                 if (ta && ev.key.length === 1) {
                     if (document.activeElement !== ta)
-                        ta.focus();
+                        ta.focus({ preventScroll: true });
                     const start = ta.selectionStart ?? ta.value.length;
                     const end = ta.selectionEnd ?? start;
                     ta.value = ta.value.slice(0, start) + ev.key + ta.value.slice(end);
                     ta.selectionStart = ta.selectionEnd = start + 1;
+                    ui.dissentDrafts.set(draftKey(ui.dissent.item, ui.dissent.option), ta.value);
                 }
                 return;
             }
@@ -3107,15 +4141,25 @@ export async function mountConsole(app) {
             return ui.pop === 'dev' ? closePop() : openPop('dev', $('#topbar'));
         }
         if (/^[1-9]$/.test(k)) {
+            if (!canDecide() || !isCardsSurfaceVisible())
+                return;
             const ts = talon.state();
             // F2: keys 1-3 always answer the FOCUS card (the operator may have promoted a
             // queued item into it — the keys follow the card, never the queue order).
-            const top = focusItem(ts.open.filter((o) => !o.item.reraise));
-            const opts = (top?.item.options ?? []).filter((o) => !(top?.item.compare && o.toggle));
+            const focus = focusItem(ts.open.filter((o) => !o.item.reraise));
+            const opts = (focus?.item.options ?? []).filter((o) => !(focus?.item.compare && o.toggle));
             const o = opts[Number(k) - 1];
-            if (top && o) {
+            if (!focus || !o)
+                return;
+            const btn = $('#cards').querySelector(`.opt[data-item="${focus.item.id}"][data-opt="${o.id}"]`);
+            if (isElementVisiblyActionable(btn)) {
                 ev.preventDefault();
-                answer(top.item.id, o.id);
+                answer(focus.item.id, o.id);
+            }
+            else if (btn) {
+                ev.preventDefault();
+                btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                toast('Revealed option — press key again or click to confirm');
             }
             return;
         }
@@ -3137,6 +4181,11 @@ export async function mountConsole(app) {
             nextBeat();
         else if (k === 't') {
             ui.panel = !ui.panel;
+            if (ui.panel && !canCoexistDeckAndPanel())
+                saveAndYieldDeck();
+            else if (!ui.panel)
+                restoreYieldedDeck();
+            keys.delete('phead');
             schedule();
         }
         else if (k === 'r')
@@ -3145,8 +4194,10 @@ export async function mountConsole(app) {
             toggleVoice();
         else if (k === 'm') {
             // Muting ends a transmit too — muted and transmitting is incoherent.
-            if (ui.listening)
+            if (ui.listening) {
+                rec?.stop();
                 ui.listening = false;
+            }
             ui.micMuted = !ui.micMuted;
             store.set('micMuted', ui.micMuted);
             keys.delete('rail');
@@ -3154,8 +4205,13 @@ export async function mountConsole(app) {
         }
         else if (k === 'c')
             engine.setCamera(engine.getCameraMode() === 'perspective' ? 'topdown' : 'perspective', 1200);
-        else if (k === 'l')
-            engine.setLighting(engine.getLighting() === 'day' ? 'night' : 'day', 1400);
+        else if (k === 'l') {
+            const next = engine.getLighting() === 'day' ? 'night' : 'day';
+            engine.setLighting(next, 1400);
+            const sw = document.querySelector('#pop [data-act=lighting]');
+            if (sw)
+                sw.setAttribute('aria-checked', String(next === 'day'));
+        }
         else if (k === 'i') {
             // XC-1 (2026-11-06 audit): the sensor buttons render data-act="sensor" data-s="ir" —
             // the old [data-act=ir] selector matched nothing, so every press threw. No feed up: no-op.
@@ -3203,7 +4259,7 @@ export async function mountConsole(app) {
 // ============================================================================
 const SHELL = `
 <header class="topbar glass" id="topbar"></header>
-<div class="tools">
+<details class="tools"><summary class="btn map-summary">${ic('layers')} Map tools</summary><div class="map-controls glass">
   <div class="toolgroup glass">
     <button class="btn compass" data-act="north" aria-label="Reset to north" title="North up"><svg viewBox="0 0 24 24" width="22" height="22" id="compassNeedle" aria-hidden="true"><path d="M12 3 15 12H9z" fill="var(--critical)"/><path d="M12 21 9 12h6z" fill="var(--n-8)"/></svg></button>
     <button class="btn" id="viewBtn" data-act="view" aria-label="2D / 3D (C)" title="2D / 3D (C)">${ic('view3d')}</button>
@@ -3217,7 +4273,7 @@ const SHELL = `
     <button class="btn" data-act="pop" data-pop="layers" aria-label="Layers" title="Layers">${ic('layers')}</button>
     <button class="btn" data-act="ir" aria-pressed="false" aria-label="Thermal map (I)" title="Thermal map (I)">${ic('ir')}</button>
   </div>
-</div>
+</div></details>
 <div class="readout glass" id="readout" aria-hidden="true"></div>
 <section class="inspector glass" id="inspector" aria-label="Inspector" hidden></section>
 <div class="timeline glass" id="timeline" role="region" aria-label="Incident timeline" hidden>
@@ -3234,16 +4290,19 @@ const SHELL = `
 <div class="deckpanel" id="deckPanel" role="complementary" aria-label="Category panel" hidden></div>
 <div class="feedwing" id="feedWing" role="complementary" aria-label="Drone feed" hidden></div>
 <nav class="rail" id="rail" aria-label="TALON"></nav>
-<div class="cards" id="cards" role="region" aria-label="TALON decision cards" aria-live="polite"></div>
-<aside class="chat glass" id="panel" aria-label="TALON chat">
+<aside class="chat glass" id="panel" aria-label="TALON">
   <header class="phead" id="phead"></header>
-  <nav class="ptabs" id="ptabs" role="tablist"></nav>
-  <div class="pbody" id="pbody" aria-live="polite" tabindex="0"></div>
+  <nav class="ptabs" id="ptabs" aria-label="TALON views"></nav>
+  <div class="urgent-strip" id="urgentStrip" role="region" aria-label="Queue and urgent status" hidden></div>
+  <div class="wstage" id="wstage">
+    <div class="cards" id="cards" role="region" aria-label="TALON decision cards" aria-live="polite"></div>
+    <div class="pbody" id="pbody" aria-live="polite" tabindex="0"></div>
+  </div>
   <form class="composer" id="composer" autocomplete="off">
     <div class="gate gatecallout" id="gatecallout" role="status" aria-live="polite" hidden style="margin:0 0 8px"></div>
     <div class="caps" id="ptt" role="status" hidden style="color:var(--talon);padding:0 2px 6px;letter-spacing:.08em">PTT TX · AUDIO INTERRUPTS HELD</div>
     <div class="suggest" id="suggest"><button type="button" class="chip" data-say="status">Status</button><button type="button" class="chip" data-say="what changed">What changed?</button><button type="button" class="chip" data-say="why">Why?</button><button type="button" class="chip" data-say="show route b">Show route B</button><button type="button" class="chip" data-say="help">Help</button></div>
-    <div class="field"><input id="cmd" placeholder="Ask TALON, or @E-31 to message a unit" aria-label="Command"><button type="button" class="btn icon sm ghost" data-act="mic" aria-label="Voice">${ic('mic', 'sm')}</button><button class="btn icon sm" type="submit" aria-label="Send">${ic('send', 'sm')}</button></div>
+    <div class="field"><input id="cmd" placeholder="Ask TALON, or @E-31 to message a unit" aria-label="Command"><button type="button" class="chip suggest-tog" data-act="suggest-toggle" aria-expanded="false" aria-controls="suggest" hidden>Prompts</button><button type="button" class="btn icon sm ghost" data-act="voice" aria-label="Talk to TALON">${ic('mic', 'sm')}</button><button class="btn icon sm" type="submit" aria-label="Send">${ic('send', 'sm')}</button></div>
     <div class="to">Talking to <b>TALON</b> · <span id="aiBasis">replies are scripted in this prototype</span></div>
   </form>
 </aside>

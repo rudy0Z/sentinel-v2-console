@@ -200,12 +200,12 @@ console.log(JSON.stringify({
 // ============================================================================
 // Situations (tte.situation/1) for scenarioPlayer.ts, with TALON scripts (talon.ts)
 // ============================================================================
-// Clock: scene minutes, T0 = first detection. The night variant matches the FlytBase brief
-// (California, January 2026, 03:47); day is an exercise variant with the same geometry.
+// Clock: scene minutes, T0 = first detection. Fixed incident epoch (California, January 2026,
+// 03:47 PST); visual terrain lighting (`L`) or UI theme never alters incident or clock times.
 // Timing is the point: with TALON the plan is proposed 6 minutes after the detection, not
 // 38 (the brief's manual baseline). Operator decisions are decisions, not clock times:
 // everything that follows an authorization hangs off "@authorize".
-const EPOCH = { day: '2026-01-14T10:12:00-08:00', night: '2026-01-14T03:47:00-08:00' };
+const EPOCH = '2026-01-14T03:47:00-08:00';
 const ATTRIB = scenario.meta.attribution;
 const DISCLAIMER = 'Training exercise. Terrain, roads, structures and land cover are real; the fire, weather, units, times and TALON are invented.';
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -374,11 +374,11 @@ const auth = (source) => ({ basis: 'authored', source });
 const SPREAD = model('TALON spread model v3 (exercise data)');
 const routeDefs = [
   { id: 'route-a', name: 'Route A', anchor: r2(routeA[Math.floor(routeA.length * 0.55)]),
-    primary: { color: PALETTE.cyan, width: 5, glow: 7, glowOpacity: 0.5, style: 'chevron', chevronSpacing: 30, speed: 26 },
-    alternate: { color: PALETTE.cyan, width: 2.4, glow: 2, glowOpacity: 0.22, style: 'dashed', dash: [10, 7] } },
+    primary: { width: 5.5, glow: 7, glowOpacity: 0.5, style: 'chevron', chevronSpacing: 28, speed: 26 },
+    alternate: { width: 2.6, glow: 1.5, glowOpacity: 0.22, style: 'dashed', dash: [10, 7] } },
   { id: 'route-b', name: 'Route B', anchor: r2(routeBNorth[Math.floor(routeBNorth.length * 0.6)]),
-    primary: { color: PALETTE.cyan, width: 5, glow: 7, glowOpacity: 0.5, style: 'chevron', chevronSpacing: 30, speed: 26 },
-    alternate: { color: PALETTE.cyan, width: 2.4, glow: 2, glowOpacity: 0.22, style: 'dashed', dash: [10, 7] } },
+    primary: { width: 5.5, glow: 7, glowOpacity: 0.5, style: 'chevron', chevronSpacing: 28, speed: 26 },
+    alternate: { width: 2.6, glow: 1.5, glowOpacity: 0.22, style: 'dashed', dash: [10, 7] } },
 ];
 
 const ESC = ['@answer:escalate:escalate', '@answer:escalate_rr:escalate'];
@@ -387,7 +387,7 @@ const phasesWUI = [
   { id: 'A', name: 'Standby', t: -30, job: 'Show the place and the assets.', camera: { target: [0, -100], range: 5600, pitch: 52, bearing: -10 }, dock: ['fleet', 'weather', 'events'] },
   { id: 'B', name: 'Detection', t: 0, job: 'Show exactly one thing, and where it is.', camera: { target: detection, range: 2400, pitch: 56, bearing: 250 }, feed: { drone: 'FT-01', sensor: 'ir' }, dock: ['feed', 'fleet'] },
   { id: 'C', name: 'Sizing', t: 4, job: 'Show how big, and where it is going.', camera: { target: r2(headAt(40)), range: 3300, pitch: 55, bearing: 235 }, dock: ['growth', 'feed', 'weather'] },
-  { id: 'D', name: 'Plan', t: 6, job: 'Show the plan, every element at its proposed position.', camera: { target: [-400, 120], range: 5200, pitch: 50, bearing: -20 }, gate: { label: 'ORDER MANDATORY EVACUATION · ZONE 1', expires: 16 }, dock: ['evac', 'growth'] },
+  { id: 'D', name: 'Plan', t: 6, job: 'Show the plan, every element at its proposed position.', camera: { target: [-400, 120], range: 5200, pitch: 50, bearing: -20 }, gate: { label: 'ORDER MANDATORY EVACUATION · ZONE 1', expires: 16, item: 'plan' }, dock: ['evac', 'growth'] },
   { id: 'E', name: 'Authorized', t: 8, after: '@authorize', job: 'Show the same plan, restyled as committed. Nothing moves.', camera: { target: [-400, 120], range: 5200, pitch: 50, bearing: -20 }, dock: ['evac', 'fleet'] },
   { id: 'F', name: 'Operations', t: 12, after: '@authorize', job: 'Show where everyone is, and whether the plan still holds.', camera: { target: [-200, 200], range: 5000, pitch: 54, bearing: -25 }, dock: ['evac', 'feed', 'fleet'] },
   { id: 'G', name: 'Revision', t: T_G, after: '@authorize', job: 'Show the revision against the committed plan.', camera: { target: r2([cutRev.p[0] - 150, cutRev.p[1] + 150]), range: 2600, pitch: 56, bearing: 35 }, feed: { drone: 'FT-02', sensor: 'ir' }, dock: ['evac', 'feed', 'growth'] },
@@ -412,7 +412,7 @@ const fieldBase = { type: 'field', cols: FIELD.cols, rows: FIELD.rows, fill: 'bu
     { offset: 30, color: PALETTE.fire, style: 'dashed', width: 1.8, label: '+30 min' },
     { offset: 60, color: PALETTE.red, style: 'dotted', width: 2.2, label: '+60 min' },
   ],
-  origin: ignition, labelToward: r2(fire.tip), structures: { reached: 'destroyed', within: 60 }, epoch: EPOCH.night, sensorVisible: true };
+  origin: ignition, labelToward: r2(fire.tip), structures: { reached: 'destroyed', within: 60 }, epoch: EPOCH, sensorVisible: true };
 const q10 = (a) => Array.from(a, (v) => Math.round(v * 10) / 10);
 const zoneSpec = (rings, fill, mode, opacity, outline) => ({ type: 'polygon', rings, mode, fill, fillOpacity: opacity, outline });
 const zoneLabel = (pct, proposed) => [
@@ -471,7 +471,7 @@ const layersWUI = [
   { id: 'route-a-cut', group: 'routes', name: 'Route A · projected cut', from: T_OBS, provenance: model('TALON spread model v3, corrected'), spec: { type: 'line', points: cutSeg.map(r2), state: 'compromised', width: 5, glow: 3 } },
   { id: 'cut-marker', group: 'routes', name: 'Projected cut', from: T_OBS, provenance: model('TALON spread model v3, corrected'),
     spec: { type: 'marker', position: r2(cutRev.p), icon: 'cut', tone: 'red', pulse: true, interactive: true, title: `PROJECTED CUT · ${fmtT(cutRev.t)}`, detail: `${upstream} homes above · Encinal Cyn Rd` },
-    patches: [{ at: Math.ceil(cutRev.t), spec: { title: 'ROAD CUT · ENCINAL CYN RD', detail: `fire on the road · ${upstream} homes above` } }] },
+    patches: [{ at: Math.ceil(cutRev.t), spec: { title: `PROJECTED CUT ELAPSED · ${fmtT(cutRev.t)}`, detail: `model threshold reached · ground check pending · ${upstream} homes above` } }] },
 ];
 
 // ---- units (positions on real roads; times in scene minutes or relative to decisions)
@@ -517,7 +517,7 @@ const unitsWUI = [
     info: [{ at: -30, data: { battery: 100, role: 'Evacuation support', payload: 'Speaker + strobes' } }, { at: '@authorize+40', data: { battery: 64 } }, { at: '@authorize+90', data: { battery: 37 } }],
     patches: [
       { at: '@authorize+0.4', rel: true, spec: { altitudeFt: 250, status: 'enroute', detail: 'Launched · Zone 1 egress', track: ft03Out } },
-      { at: `@authorize+${r1(0.4 + endT(ft03Out))}`, spec: { status: 'active', detail: 'Speaker on · "Leave now via Encinal south"', track: null, patrol: { path: loop(legSamples, Math.max(0, z1Leg - 12), z1Leg + 14), speedMps: 9 } } },
+      { at: `@authorize+${r1(0.4 + endT(ft03Out))}`, spec: { status: 'active', detail: 'Speaker on · Zone 1 egress broadcast', track: null, patrol: { path: loop(legSamples, Math.max(0, z1Leg - 12), z1Leg + 14), speedMps: 9 } } },
       { at: '@answer:stall:send', rel: true, spec: { status: 'enroute', detail: 'To the upper canyon', track: ft03Up, patrol: null } },
       { at: `@answer:stall:send+${r1(endT(ft03Up))}`, spec: { status: 'active', detail: 'Broadcasting over the upper canyon', track: null, patrol: { path: loop(legSamples, Math.max(0, cutLeg - 20), cutLeg - 2), speedMps: 7 } } },
       { at: '@approve+0.3', rel: true, spec: { status: 'enroute', detail: 'Guiding north on Route B', track: ft03North, patrol: null } },
@@ -558,15 +558,18 @@ const evacBoard = [
     { id: 'z3', name: 'Zone 3', kind: 'Safe assembly', state: 'proposed', households: null, cleared: null }],
     routes: [{ id: 'route-a', name: 'Route A · Encinal → PCH', status: 'Proposed', level: 'info' }, { id: 'route-b', name: 'Route B · Encinal north', status: 'Proposed alternate', level: 'muted' }],
     choke: { text: 'Hairpin · no traffic control yet', level: 'warn' }, alerts: { text: `Drafted · ${hh1 + hh2} households · not sent`, level: 'muted' } } },
-  { at: '@authorize+0.2', data: { status: 'issued', zones: [{ id: 'z1', state: 'committed', cleared: 0 }, { id: 'z2', state: 'committed' }, { id: 'z3', state: 'committed' }],
+  { at: '@authorize+0.02', data: { status: 'authorized-pending', zones: [{ id: 'z1', state: 'committed', cleared: 0 }, { id: 'z2', state: 'committed' }, { id: 'z3', state: 'committed' }],
+    alerts: { text: 'Authorized locally · awaiting County OES receipt', level: 'warn' } } },
+  { at: '@authorize+0.25', data: { status: 'issued', zones: [{ id: 'z1', state: 'committed', cleared: 0 }, { id: 'z2', state: 'committed' }, { id: 'z3', state: 'committed' }],
     routes: [{ id: 'route-a', status: 'Open · primary', level: 'ok' }, { id: 'route-b', status: 'Open · alternate', level: 'muted' }],
     alerts: { text: `WEA ≈ ${devices} devices · reverse-911 ≈ ${lines} lines`, level: 'ok' } } },
   ...CLEAR.map(([m, pct]) => ({ at: `@authorize+${m}`, data: { zones: [{ id: 'z1', cleared: pct }], ...(m === 6 ? { choke: { text: 'SH-12 controlling · 14 veh/min', level: 'ok' } } : {}) } })),
   { at: '@answer:stall:send+8', data: { zones: [{ id: 'z1', cleared: 90 }] } },
   { at: T_OBS, data: { routes: [{ id: 'route-a', status: `Open · cut projected ${fmtT(cutRev.t)}`, level: 'warn' }] } },
-  { at: '@approve+0.2', data: { routes: [{ id: 'route-a', status: 'Primary · lower canyon', level: 'warn' }, { id: 'route-b', status: 'Primary · upper canyon', level: 'ok' }], alerts: { text: `Update sent · ${devUp} devices above the cut`, level: 'ok' } } },
+  { at: '@approve+0.02', data: { status: 'revision-pending', alerts: { text: 'Revision v2 approved locally · awaiting County OES receipt', level: 'warn' } } },
+  { at: '@approve+0.3', data: { status: 'issued', routes: [{ id: 'route-a', status: 'Primary · lower canyon', level: 'warn' }, { id: 'route-b', status: 'Primary · upper canyon', level: 'ok' }], alerts: { text: `Update sent · ${devUp} devices above the cut`, level: 'ok' } } },
   { at: '@approve+10', data: { zones: [{ id: 'z1', cleared: 100 }] } },
-  { at: Math.ceil(cutRev.t), data: { routes: [{ id: 'route-a', status: 'Cut above the hairpin', level: 'bad' }] } },
+  { at: Math.ceil(cutRev.t), data: { routes: [{ id: 'route-a', status: 'Projected cut elapsed · awaiting field check', level: 'bad' }] } },
 ];
 
 // ---- TALON: what it notices, does under standing orders, asks and proposes.
@@ -597,7 +600,10 @@ const talonWUI = {
     prepos(-28, -5),
     { id: 'sweep1', agent: 'recon', at: -24, level: 'log', kind: 'status', title: 'FT-01 sweep: sectors 1–3 clear', body: 'No heat above 60 °C. S-7 mast nominal.' },
     { id: 'sweep2', agent: 'recon', at: -12, level: 'log', kind: 'status', title: 'FT-01 sweep: sectors 4–6 clear' },
-    { id: 'detect', agent: 'recon', at: 0, until: 2, level: 'interrupt', kind: 'ask', title: 'Heat detection on Trancas ridge', milestone: 'Heat detection',
+    {"id":"triage","at":1.3,"until":2,"hold":1.4,"agent":"dispatch","kind":"proposal","level":"interrupt","authority":"operator","title":"Notify county fire dispatch?","body":"FT-01 has reached the reported heat. The mast and drone both show heat on Trancas ridge. Wind could carry a fire downslope. Perimeter and rate of spread are still unknown.","options":[{"id":"notify","label":"Request initial engine assessment","recommended":true},{"id":"watch","label":"Keep recon until flame confirmation"}],"why":["The reported heat has a second source. The exercise run card assigns E-32 to initial attack after confirmation.","The current evidence supports an initial assessment. The next perimeter pass informs any mutual-aid request."],"evidence":[{"label":"FT-01 infrared","unit":"FT-01"},{"label":"Thermal mast","layers":["detection"]}]},
+    {"id":"triage-sent","at":"@answer:triage:notify+0.01","agent":"notify","kind":"note","level":"feed","title":"Initial assessment requested from county fire dispatch","body":"Exercise packet sent with report location, FT-01 observation and wind. Dispatch receipt pending."},
+    {"id":"triage-watch","at":"@answer:triage:watch+0.01","agent":"recon","kind":"note","level":"feed","title":"FT-01 remains on verification","body":"Initial assessment request held. The standing response still applies if flame is confirmed."},
+    { id: 'detect', agent: 'recon', at: 0, until: 1.3, level: 'interrupt', kind: 'ask', title: '911 report · heat on Trancas ridge', milestone: 'Heat detection',
       body: `S-7 thermal mast · 71% match to a flame signature · ${fmtLL(detection)}. FT-01 is on its way to look, on scene in ${mmss(endT(ft01Out))}.`,
       authority: 'operator', options: [{ id: 'wait', label: 'Wait for FT-01', recommended: true }, { id: 'confirm', label: 'Confirm now' }, { id: 'dismiss', label: 'Dismiss as false alarm' }],
       why: ['71% match is below my confirm threshold (85%)', `FT-01 can see it in ${mmss(endT(ft01Out))}; confirming blind costs nothing to wait for`, `Nearest home is ${nearestHome(detection)} m away`],
@@ -642,15 +648,18 @@ const talonWUI = {
       compare: { cols: [{ id: 'a', label: 'COA A', sub: 'All south to PCH', route: 'route-a', recommended: true }, { id: 'b', label: 'COA B', sub: 'Upper canyon north', route: 'route-b' }],
         rows: [{ label: 'Clear Zone 1', values: [`${clearA} min`, `${clearB} min`], best: 0 }, { label: 'Through the hairpin', values: [`${hh1} homes`, `${hh1 - upCanyon} homes`], best: 1 },
           { label: 'Drive to safety', values: [`${(southLen / 1000).toFixed(1)} km`, `${(northLen / 1000).toFixed(1)} km north`] }, { label: 'Smoke exposure', values: ['Low · away from the head', 'Upper canyon drives the flank'], best: 0 }] },
-      gate: { label: 'ORDER MANDATORY EVACUATION · ZONE 1 + WARNING · ZONE 2', needs: 'Your authorization', expires: 16, reach: `${hh1} + ${hh2} households · WEA ≈ ${devices} devices · reverse-911 ≈ ${lines} lines`, check: 'Alert geofence matches the zone polygons, no spill beyond 150 m', fragility: 'Route A holds only while Encinal Canyon Rd stays clear of spot fires — FT-01 keeps the watch', onExpire: 'Nothing is sent. I escalate to the Regional Duty Supervisor and keep the plan current.', owns: 'geofence check · SH-12 traffic control', reqs: 'WEA · reverse-911 → Sheriff / County OES' },
-      options: [{ id: 'authorize', label: 'Authorize P-1', recommended: true, effect: { kind: 'authorize' } }, { id: 'swap', label: 'Switch route', toggle: true, effect: { kind: 'route', route: 'route-b' } }, { id: 'reject', label: 'Reject plan' }],
-      why: [`Zone 1 (${hh1} homes) is in the fire's path; the first home is reached at ${fmtT(firstHome)}`, 'Ordering now uses the time the fire gives us; the brief\'s manual process starts evacuating 38 min after the alert', `Encinal Cyn Rd stays open until ${fmtT(cut.t)}, far longer than the ${clearA} min to clear Zone 1`, 'COA A keeps everyone on one known road with SH-12 at the hairpin; COA B sends the upper canyon along the flank', 'Zone 2 is outside the 2-hour projection: a warning, not an order'],
-      evidence: [{ label: 'Zone 1', layers: ['evac-order', 'zone-labels'], point: z1c }, { label: 'Route A', layers: ['route-a', 'route-labels'] }, { label: 'Hairpin', layers: ['choke-1', 'choke-1-marker'], point: r2(hairpin) }], dock: ['evac'] },
-    { id: 'alertdraft', agent: 'notify', at: 6.1, level: 'log', kind: 'note', title: 'Alert drafted, waiting on the order', body: '“MANDATORY EVACUATION: Encinal Canyon. Leave now. Take Encinal Cyn Rd south to PCH, then west.”' },
-    { id: 'expired', agent: 'egress', at: 16, unless: '@authorize', level: 'interrupt', kind: 'note', priority: 'life-safety', title: 'Plan P-1 lapsed without a decision', body: 'Nothing was sent. Silence is not approval: I escalated to the Regional Duty Supervisor and I keep the plan current.', ack: { by: 'Regional Duty Supervisor' } },
-    { id: 'order', agent: 'notify', at: '@authorize+0.2', level: 'feed', kind: 'note', milestone: 'Order issued', title: 'Evacuation order issued on your authorization', body: `WEA to ≈ ${devices} devices, reverse-911 to ≈ ${lines} lines. Zone 2 warned.`, ack: { by: 'LASD · Sheriff / County OES', after: 0.05 } },
-    { id: 'executing', agent: 'dispatch', at: '@authorize+0.4', level: 'feed', kind: 'action', authority: 'standing', standing: 'Plan P-1 (authorized)', title: 'Executing P-1', body: 'SH-12 to the hairpin, E-31 to Zone 1 structure protection, FT-03 out of dock D-1 with speaker and strobes over Zone 1.', busy: 4, evidence: [{ label: 'FT-03', unit: 'FT-03' }, { label: 'SH-12', unit: 'SH-12' }] },
-    { id: 'intel2', agent: 'notify', at: '@authorize+0.6', level: 'log', kind: 'action', authority: 'standing', standing: SO_INTEL, title: 'Intel package sent to all units', body: 'IR perimeter, projection, egress Route A, traffic control at the hairpin.' },
+      gate: { label: 'ORDER MANDATORY EVACUATION · ZONE 1 + WARNING · ZONE 2', needs: 'Your authorization', expires: 16, reach: `${hh1} + ${hh2} households · WEA ≈ ${devices} devices · reverse-911 ≈ ${lines} lines`, check: 'Alert geofence matches the zone polygons, no spill beyond 150 m', fragility: `Encinal Cyn Rd south holds until ~${fmtT(cut.t)} per baseline spread; north split (Route B) sends upper canyon past the right flank — FT-01/02 keep watch`, onExpire: 'Nothing is sent. I escalate to the Regional Duty Supervisor and keep the plan current.', owns: 'geofence check · SH-12 traffic control', reqs: 'WEA · reverse-911 → Sheriff / County OES' },
+      options: [{ id: 'authorize', label: 'Authorize P-1 · {primary} (v1)', recommended: true, effect: { kind: 'authorize' } }, { id: 'swap', label: 'Switch route', toggle: true, effect: { kind: 'route', route: 'route-b' } }, { id: 'reject', label: 'Reject plan' }],
+      why: [`Zone 1 (${hh1} homes) is in the fire's path; the first home is reached at ${fmtT(firstHome)}`, 'Ordering now uses the time the fire gives us; the brief\'s manual process starts evacuating 38 min after the alert', `Encinal Cyn Rd stays open until ${fmtT(cut.t)}, far longer than the ${clearA} min to clear Zone 1`, 'COA A keeps everyone on one known road with SH-12 at the hairpin; COA B splits the upper canyon onto the north leg with fewer homes through the hairpin', 'Zone 2 is outside the 2-hour projection: a warning, not an order'],
+      evidence: [{ label: 'Zone 1', layers: ['evac-order', 'zone-labels'], point: z1c }, { label: '{primary}', layers: ['route-a', 'route-b', 'route-labels'] }, { label: 'Hairpin', layers: ['choke-1', 'choke-1-marker'], point: r2(hairpin) }], dock: ['evac'] },
+    { id: 'alertdraft', agent: 'notify', at: 6.1, level: 'log', kind: 'note', title: 'Alert drafted for {primary}, waiting on the order', body: 'Draft for {primary}: “MANDATORY EVACUATION: Encinal Canyon. Leave now. {primary_short_instr}”' },
+    { id: 'expired', agent: 'egress', at: 16, unless: ['@authorize', '@answer:plan:reject'], level: 'interrupt', kind: 'note', priority: 'life-safety', title: 'Plan P-1 lapsed without a decision', body: 'Nothing was sent. Silence is not approval: I escalated to the Regional Duty Supervisor and I keep the plan current.', ack: { by: 'Regional Duty Supervisor' } },
+    { id: 'plan-rejected', agent: 'egress', at: 16, when: '@answer:plan:reject', level: 'feed', kind: 'note', title: 'Plan P-1 remains rejected (no order sent)', body: 'You rejected P-1 before expiry. No public evacuation order or agency requisition was sent.' },
+    { id: 'auth-local', agent: 'notify', at: '@authorize+0.02', level: 'feed', kind: 'note', issuance: 'local', milestone: 'Authorized', title: 'Plan P-1 {plan_ver} authorized locally · {primary}', body: 'Local authorization recorded for {primary_desc}. Requisition queued to LASD · Sheriff / County OES; public alert pending agency receipt.' },
+    { id: 'order-ack', agent: 'notify', at: '@authorize+0.15', level: 'feed', kind: 'ack', issuance: 'ack', title: 'Agency receipt · LASD / County OES accepted P-1 {plan_ver} ({primary})', body: 'Sheriff / County OES confirmed receipt of P-1 {plan_ver} ({primary}). Originating public WEA and reverse-911 alerts.', ack: { by: 'LASD · Sheriff / County OES', after: 0 } },
+    { id: 'order', agent: 'notify', at: '@authorize+0.25', level: 'feed', kind: 'note', issuance: 'public', milestone: 'Order issued', title: 'Public evacuation order issued · P-1 {plan_ver} · {primary}', body: `WEA to ≈ ${devices} devices, reverse-911 to ≈ ${lines} lines via {primary}. Zone 2 warned.` },
+    { id: 'executing', agent: 'dispatch', at: '@authorize+0.4', level: 'feed', kind: 'action', authority: 'standing', standing: 'Plan P-1 {plan_ver} (authorized · {primary})', title: 'Executing P-1 {plan_ver} · {primary}', body: 'SH-12 to the hairpin, E-31 to Zone 1 structure protection, FT-03 out of dock D-1 with speaker and strobes over Zone 1.', busy: 4, evidence: [{ label: 'FT-03', unit: 'FT-03' }, { label: 'SH-12', unit: 'SH-12' }] },
+    { id: 'intel2', agent: 'notify', at: '@authorize+0.6', level: 'log', kind: 'action', authority: 'standing', standing: SO_INTEL, title: 'Intel package sent to all units · P-1 {plan_ver}', body: 'IR perimeter, projection, {primary_control}.' },
     ...CLEAR.map(([m, pct]) => ({ id: `clear${m}`, agent: 'egress', at: `@authorize+${m}`, level: 'log', kind: 'status', title: `Zone 1 · ${pct}% cleared`, body: m === 6 ? 'SH-12 has traffic flowing at the hairpin, 14 vehicles/min.' : undefined })),
     { id: 'dz3', agent: 'dispatch', at: plus(ESC, dzArrive), level: 'feed', kind: 'note', title: 'DZ-3 on scene', body: 'Cutting the contingency line on the south flank.', evidence: [{ label: 'DZ-3', unit: 'DZ-3' }] },
     { id: 'modelcheck', agent: 'spread', at: 60, level: 'log', kind: 'status', title: 'Model check passed', body: 'FT-02 perimeter matches the projection within 40 m.' },
@@ -677,20 +686,23 @@ const talonWUI = {
       why: [`Spot fire at ${fmtLL(spot)}, 760 °C, ignited around ${fmtT(T_SPOT)}`, `Embers carried ${spotAhead} m on 38 mph gusts`, 'My model under-weights ember spotting above 35 mph; I raised the spotting term for this incident', `${upstream} homes are above the new cut point`],
       evidence: [{ label: 'Spot fire', point: spot, layers: ['spot', 'fire-rev'] }, { label: `New cut · ${fmtT(cutRev.t)}`, point: r2(cutRev.p), layers: ['cut-marker', 'route-a-cut'] }, { label: `Earlier · ${fmtT(cut.t)}`, point: r2(cut.p), layers: ['cut-prev'] }],
       dock: ['feed', 'evac'], feed: { drone: 'FT-02', sensor: 'ir' } },
-    { id: 'draft', agent: 'egress', at: T_G, until: ['@approve', '@reject', Math.round(cutRev.t - 8)], when: '@authorize', hold: T_G + 2.8, level: 'ask', kind: 'proposal', milestone: 'Draft: Route B',
-      title: 'Draft: send the upper canyon north',
-      body: `${occupied} households above the cut are still there. Route A closes at ${fmtT(cutRev.t)}. Route B runs north on Encinal to Mulholland Hwy: ${(northLen / 1000).toFixed(1)} km, ${Math.round(northLen / 9 / 60)} min, away from the head.`,
+    { id: 'draft', agent: 'egress', at: T_G, until: ['@answer:draft:approve', '@answer:draft:reject', Math.round(cutRev.t - 8)], when: '@authorize', unlessPrimary: 'route-b', hold: T_G + 2.8, level: 'ask', kind: 'proposal', milestone: 'Draft: Route B',
+      title: 'Draft: send the upper canyon north (P-1 v2)',
+      body: `${occupied} households above the cut are still there. Spread model projects Route A cut at ${fmtT(cutRev.t)} (unconfirmed). Route B runs north on Encinal to Mulholland Hwy: ${(northLen / 1000).toFixed(1)} km, ${Math.round(northLen / 9 / 60)} min, away from the head.`,
       authority: 'operator', confidence: 'moderate',
-      gate: { label: 'UPDATE ORDER · UPPER CANYON EGRESS NORTH', needs: 'Your approval', expires: Math.round(cutRev.t - 8), reach: `WEA to ≈ ${devUp} devices above the cut`, onExpire: 'The committed plan stays. I escalate to the Regional Duty Supervisor.', owns: 'FT-03 speaker guidance', reqs: 'WEA update → Sheriff / County OES' },
-      options: [{ id: 'approve', label: 'Approve draft', recommended: true, effect: { kind: 'approve' } }, { id: 'reject', label: 'Reject · keep Route A', effect: { kind: 'reject' } }],
+      gate: { label: 'UPDATE ORDER · UPPER CANYON EGRESS NORTH (V2)', needs: 'Your approval', expires: Math.round(cutRev.t - 8), reach: `WEA update to ≈ ${devUp} devices above the cut`, onExpire: 'The committed Route A plan and Zone 2 warning stay active. I escalate to the Regional Duty Supervisor.', owns: 'FT-03 speaker guidance', reqs: 'WEA update → Sheriff / County OES' },
+      options: [{ id: 'approve', label: 'Approve revision · Route B (v2)', recommended: true, effect: { kind: 'approve' } }, { id: 'reject', label: 'Reject · keep Route A (v1)', effect: { kind: 'reject' } }],
       why: [`Route A closes above the hairpin at ${fmtT(cutRev.t)}`, `${occupied} households still in the upper canyon`, 'Driving north on Route B moves away from the head; south would drive into it', 'The lower canyon keeps Route A'],
       evidence: [{ label: 'Route B draft', layers: ['draft:route-b', 'draft:marker', 'route-labels'], point: r2(routeBNorth[Math.floor(routeBNorth.length * 0.6)]) }, { label: 'Cut', layers: ['cut-marker', 'route-a-cut'], point: r2(cutRev.p) }], dock: ['evac'] },
-    { id: 'revised', agent: 'notify', at: '@approve+0.2', level: 'feed', kind: 'note', milestone: 'Revision approved', title: 'Order updated: the upper canyon goes north', body: `WEA to ≈ ${devUp} devices: “Upper Encinal: go NORTH to Mulholland. The road south is closing.” FT-03 is guiding north.` },
+    { id: 'draft-b-active', agent: 'egress', at: T_G, when: '@authorize', whenPrimary: 'route-b', level: 'feed', kind: 'note', title: 'Upper canyon already routed north via Route B ({plan_ver})',
+      body: `No north draft needed: your authorized plan ({plan_ver}) already routes the upper canyon via Route B north of the ${fmtT(cutRev.t)} Route A cut projection.` },
+    { id: 'rev-local', agent: 'notify', at: '@approve+0.02', level: 'feed', kind: 'note', issuance: 'local', title: 'Revision P-1 {plan_ver} approved locally · {primary}', body: 'Local revision approved. Requisition sent to Sheriff / County OES; public WEA update pending agency receipt.' },
     // RECEIPT PENDING resolution (2026-11-05): the WEA update requisition gets its scripted
     // receipt - issuedState('draft') resolves instead of pending forever
-    { id: 'wea-ack', agent: 'notify', at: '@approve+2.4', level: 'feed', kind: 'ack', title: 'Acknowledged · WEA update received by Sheriff / County OES', ack: { by: 'Sheriff / County OES' } },
-    { id: 'kept', agent: 'egress', at: '@reject+0.1', level: 'feed', kind: 'note', title: 'Draft rejected. Route A stays primary', body: `Your call is on the record. Route A closes at ${fmtT(cutRev.t)}; the ${occupied} households must be past the cut point before then.` },
-    { id: 'cut', agent: 'egress', at: Math.ceil(cutRev.t), level: 'interrupt', kind: 'note', priority: 'life-safety', milestone: 'Road cut', title: 'Encinal Canyon Rd is cut', body: 'Fire is on the road at the projected point. Route A is closed above the hairpin.', evidence: [{ label: 'Cut', point: r2(cutRev.p), layers: ['cut-marker'] }] },
+    { id: 'wea-ack', agent: 'notify', at: '@approve+0.2', level: 'feed', kind: 'ack', issuance: 'ack', title: 'Agency receipt · WEA update P-1 {plan_ver} received by Sheriff / County OES', ack: { by: 'Sheriff / County OES', after: 0 } },
+    { id: 'revised', agent: 'notify', at: '@approve+0.3', level: 'feed', kind: 'note', issuance: 'public', milestone: 'Revision approved', title: 'Public WEA update issued · P-1 {plan_ver} ({primary})', body: `WEA to ≈ ${devUp} devices: “{primary_short_instr}” Active plan P-1 {plan_ver} in effect.` },
+    { id: 'kept', agent: 'egress', at: '@reject+0.1', level: 'feed', kind: 'note', title: 'Revision rejected · {primary} ({plan_ver}) stays in force', body: `Your call is on the record. No route switch was ordered; {primary} stays primary with Route A cut projected at ${fmtT(cutRev.t)}.` },
+    { id: 'cut', agent: 'egress', at: Math.ceil(cutRev.t), level: 'interrupt', kind: 'note', priority: 'life-safety', milestone: 'Cut elapsed', title: 'Projected cut time elapsed on Route A (ground check pending)', body: `The corrected model threshold (${fmtT(cutRev.t)}) has arrived with no field confirmation yet. Treat Route A above the hairpin as unavailable pending verification.`, evidence: [{ label: 'Projected cut', point: r2(cutRev.p), layers: ['cut-marker'] }] },
     { id: 'reviewready', agent: 'notify', at: 136, level: 'feed', kind: 'note', title: 'The incident log is ready for review', body: 'Every recommendation, decision, dissent and standing-order action is on the record.' },
   ],
 };
@@ -713,7 +725,7 @@ const wui = {
   routes: { defs: routeDefs, primary: 'route-a', committedAt: '@authorize' },
   script: [
     // TALON's own entry: a draft is a proposal, never an execution.
-    { at: T_G, kind: 'draft', route: 'route-b', by: 'talon', when: '@authorize', note: `Upper canyon (${occupied} households) north before ${fmtT(cutRev.t)}` },
+    { at: T_G, kind: 'draft', route: 'route-b', by: 'talon', when: '@authorize', unlessPrimary: 'route-b', expires: Math.round(cutRev.t - 8), note: `Upper canyon (${occupied} households) north before ${fmtT(cutRev.t)}` },
     // Second authority (exercise inject): the Regional Duty Supervisor rules on a re-raise.
     { at: 4.6 + 4 + 3, kind: 'answer', item: 'escalate_rr', option: 'escalate', by: 'supervisor', when: '@answer:escalate:hold' },
     // Exercise autopilot (harness only): the operator role, for hands-free demo runs.
@@ -721,10 +733,10 @@ const wui = {
     { at: 0.6, kind: 'answer', item: 'detect', option: 'wait' },
     { at: 5.0, kind: 'answer', item: 'conflict', option: 'verify' },
     { at: 5.3, kind: 'answer', item: 'escalate', option: 'escalate' },
-    { at: 7.6, kind: 'answer', item: 'plan', option: 'authorize' }, { at: 7.6, kind: 'authorize' },
+    { at: 7.6, kind: 'authorize' }, { at: 7.6, kind: 'answer', item: 'plan', option: 'authorize' },
     { at: 7.6 + 64.8, kind: 'answer', item: 'stall', option: 'send' },
     { at: 75, kind: 'answer', item: 'battery', option: 'handover' },
-    { at: T_G + 2.4, kind: 'answer', item: 'draft', option: 'approve' }, { at: T_G + 2.4, kind: 'approve' },
+    { at: T_G + 2.4, kind: 'approve' }, { at: T_G + 2.4, kind: 'answer', item: 'draft', option: 'approve' },
   ],
   telemetry: telemetryWUI, presets: presetsWUI, boards: { evac: evacBoard }, talon: talonWUI,
 };
@@ -855,7 +867,7 @@ const phasesC = [
   { id: 'A', name: 'Standby', t: -10, job: 'Show the place and the assets.', camera: { target: [0, -100], range: 5600, pitch: 52, bearing: -10 }, dock: ['fleet', 'weather', 'events'] },
   { id: 'B', name: 'Detection', t: 0, job: 'Show exactly one thing, and where it is.', camera: { target: detectionC, range: 2400, pitch: 56, bearing: 250 }, feed: { drone: 'FT-01', sensor: 'ir' }, dock: ['feed', 'fleet'] },
   { id: 'C', name: 'Sizing', t: 3.5, job: 'Show how big, and where it is going.', camera: { target: r2(head2At(40)), range: 3300, pitch: 55, bearing: 205 }, dock: ['growth', 'feed', 'weather'] },
-  { id: 'D', name: 'Notify', t: 5.5, job: 'The report is always required — even with no evacuation.', camera: { target: r2(head2At(30)), range: 3800, pitch: 54, bearing: 210 }, gate: { label: 'REPORT TO COUNTY FIRE AUTHORITY · VEGETATION FIRE', expires: 14 }, dock: ['growth', 'weather'] },
+  { id: 'D', name: 'Notify', t: 5.5, job: 'The report is always required — even with no evacuation.', camera: { target: r2(head2At(30)), range: 3800, pitch: 54, bearing: 210 }, gate: { label: 'REPORT TO COUNTY FIRE AUTHORITY · VEGETATION FIRE', expires: 14, item: 'notify' }, dock: ['growth', 'weather'] },
   { id: 'E', name: 'Attack', t: 9, after: '@authorize', job: 'Direct attack: anchor and cut.', camera: { target: r2([ignition[0] - 200, ignition[1] - 100]), range: 3000, pitch: 56, bearing: 30 }, dock: ['fleet', 'growth'] },
   { id: 'F', name: 'Contained', t: T_HOLD + 2, after: '@answer:attack:commit', job: 'The line held. Show it against the projection.', camera: { target: r2(ignition), range: 3400, pitch: 55, bearing: 30 }, dock: ['fleet', 'weather'] },
 ];
@@ -906,10 +918,11 @@ const contain = {
       ] },
     { spec: { id: 'E-32', kind: 'engine', type: 'Type 3', status: 'standby', detail: 'Available · Trancas', position: trancasMouth }, provenance: meas('AVL'),
       patches: [{ at: 2.2, spec: { status: 'enroute', detail: 'Initial attack · coastal slope', track: e32c, trail: 14 } }, { at: Math.ceil(endT(e32c)), spec: { status: 'active', detail: 'On scene · IC' } }] },
-    { spec: { id: 'DZ-4', kind: 'dozer', type: 'Dozer · county mutual aid', status: 'enroute', detail: 'Flank line · mutual aid', position: pchEastEntry }, from: `@authorize+${DZ4_AT}`, provenance: meas('AVL'),
+    { spec: { id: 'DZ-4', kind: 'dozer', type: 'Dozer · county mutual aid', status: 'enroute', detail: 'Queued · flank contingency', position: pchEastEntry }, from: `@authorize+${DZ4_AT}`, provenance: meas('AVL'),
       patches: [
         { at: `@authorize+${DZ4_AT}`, rel: true, spec: { track: [...dz4Road, ...dz4Line], trail: 20 } },
-        { at: `@authorize+${r1(DZ4_AT + endT(dz4Road) + 4)}`, spec: { status: 'active', detail: 'Cutting line · flank' } },
+        { at: `@authorize+${r1(DZ4_AT + endT(dz4Road) + 4)}`, when: '@answer:attack:commit', spec: { status: 'active', detail: 'Cutting line · flank' } },
+        { at: `@authorize+${r1(DZ4_AT + endT(dz4Road) + 4)}`, unless: '@answer:attack:commit', spec: { status: 'standby', detail: 'Staged on scene · P-2 not committed' } },
       ] },
   ],
   telemetry: [
@@ -928,7 +941,7 @@ const contain = {
   script: [
     { at: -6, kind: 'answer', item: 'prepos', option: 'yes' },
     { at: 0.6, kind: 'answer', item: 'detect', option: 'wait' },
-    { at: 6.4, kind: 'answer', item: 'notify', option: 'send' }, { at: 6.4, kind: 'authorize' },
+    { at: 6.4, kind: 'authorize' }, { at: 6.4, kind: 'answer', item: 'notify', option: 'send' },
     { at: 8.6, kind: 'answer', item: 'attack', option: 'commit' },
     { at: T_HOLD + 6, kind: 'answer', item: 'release', option: 'release' },
   ],
@@ -957,10 +970,12 @@ const contain = {
       options: [{ id: 'send', label: 'Send the report', recommended: true, effect: { kind: 'authorize' } }, { id: 'hold', label: 'Hold the report' }],
       why: ['Confirmed vegetation fire: the county requires a report within 30 min, evacuation or not', 'The CAD entry is what makes a county dozer available if this grows', 'Confirmation was at T+0:02 — the statutory clock is running', 'No public alert is drafted: nothing here touches the public'],
       evidence: [{ label: 'Fire', layers: ['fire'], point: detectionC }], dock: ['growth'] },
-    { id: 'reported', agent: 'notify', at: '@authorize+0.2', level: 'feed', kind: 'note', milestone: 'Reported', title: 'Report sent · County Fire Authority',
+    { id: 'reported', agent: 'notify', at: '@authorize+0.2', level: 'feed', kind: 'note', issuance: 'public', milestone: 'Reported', title: 'Report sent · County Fire Authority',
       body: `CAD entry from live telemetry: Type 4, ${r1(acres2(6))} ac, WSW into the backcountry, E-32 on scene, no evacuation. Advisory going to ${hhC} homes near the flank.` },
-    { id: 'lapsed', agent: 'notify', at: 14, unless: '@authorize', level: 'interrupt', kind: 'note', priority: 'life-safety', title: 'The report lapsed without a decision',
+    { id: 'lapsed', agent: 'notify', at: 14, unless: ['@authorize', '@answer:notify:hold'], level: 'interrupt', kind: 'note', priority: 'life-safety', title: 'The report lapsed without a decision',
       body: 'Nothing was sent. Silence is not approval: the report is still required, so I escalated to the Regional Duty Supervisor.', ack: { by: 'Regional Duty Supervisor' } },
+    { id: 'notify-held', agent: 'notify', at: 14, when: '@answer:notify:hold', level: 'interrupt', priority: 'life-safety', title: 'County report held past deadline',
+      body: 'You explicitly held the report. Nothing was sent; escalated to the Regional Duty Supervisor for statutory resolution.', ack: { by: 'Regional Duty Supervisor' } },
     { id: 'attack', agent: 'dispatch', at: '@authorize+1', until: 20, level: 'ask', kind: 'proposal', milestone: 'Plan P-2', title: 'Plan P-2: direct attack — anchor and cut',
       body: `E-31 anchors the flank where the line starts, the county dozer (queued by your report) cuts ${Math.round(length(dozer2))} m of flank line, FT-02 maps the perimeter every 6 min. No evacuation: the advisory covers the nearest homes.`,
       authority: 'operator', confidence: 'moderate', basis: 'TALON attack model · flank ROS ≈ 60% of head · dozer line at 0.45 m/s',
@@ -974,13 +989,14 @@ const contain = {
     { id: 'attackexec', agent: 'dispatch', at: '@answer:attack:commit+0.2', level: 'feed', kind: 'action', authority: 'standing', standing: 'Plan P-2 (authorized)', title: 'Executing P-2', body: 'E-31 to the anchor point, DZ-4 starts the flank line on arrival, FT-02 continues mapping.', busy: 4 },
     { id: 'monitorbad', agent: 'spread', when: '@answer:attack:monitor', at: '@answer:attack:monitor+35', level: 'feed', kind: 'note', title: 'Wind turned 15° — the flank is running',
       body: `The flank is now the head, toward the ${hhC} advisory homes. Monitoring is no longer the cheap option. The choice and this consequence are both on the record.` },
-    { id: 'dz4', agent: 'dispatch', at: `@authorize+${r1(DZ4_AT + endT(dz4Road) + 4)}`, level: 'feed', kind: 'note', title: 'County dozer on scene · cutting the flank', evidence: [{ label: 'DZ-4', unit: 'DZ-4' }] },
+    { id: 'dz4', when: '@answer:attack:commit', agent: 'dispatch', at: `@authorize+${r1(DZ4_AT + endT(dz4Road) + 4)}`, level: 'feed', kind: 'note', title: 'County dozer on scene · cutting the flank', evidence: [{ label: 'DZ-4', unit: 'DZ-4' }] },
+    { id: 'dz4-staged', unless: '@answer:attack:commit', agent: 'dispatch', at: `@authorize+${r1(DZ4_AT + endT(dz4Road) + 4)}`, level: 'feed', kind: 'note', title: 'County dozer staged · suppression P-2 uncommitted', evidence: [{ label: 'DZ-4', unit: 'DZ-4' }] },
     { id: 'held', agent: 'spread', when: '@answer:attack:commit', at: `@answer:attack:commit+${LINE_MIN}`, level: 'interrupt', kind: 'note', milestone: 'Line held', title: 'The line held',
       body: `Perimeter stopped at ${r1(acresAt(CONT, T_HOLD))} ac — the projection had ${r1(acres2(T_HOLD))} ac by now. The head is backing into the burn; FT-02 confirms no crossing.`,
       evidence: [{ label: 'Held perimeter', layers: ['fire'], point: r2(head2At(Math.max(6, T_HOLD - 5))) }] },
     { id: 'contained', agent: 'dispatch', when: '@answer:attack:commit', at: T_HOLD + 2, level: 'feed', kind: 'note', milestone: 'Contained', title: 'Contained (IC report)',
       body: `Line complete at ${r1(acresAt(CONT, T_HOLD))} ac. E-32 mopping up; the dozer finishes the flank at ${fmtT(LINE_MIN)}.` },
-    { id: 'release', agent: 'recon', at: T_HOLD + 4, until: T_HOLD + 14, level: 'ask', kind: 'ask', title: 'Release FT-01 back to its sweep?', body: 'E-32 has eyes on the fire and the line is holding. FT-01 battery 31%.', authority: 'operator',
+    { id: 'release', agent: 'recon', at: T_HOLD + 4, until: T_HOLD + 14, level: 'ask', kind: 'ask', title: 'Release FT-01 back to its sweep?', body: 'E-32 has eyes on the fire {p2_status}. FT-01 battery 31%.', authority: 'operator',
       options: [{ id: 'release', label: 'Release FT-01', recommended: true }, { id: 'keep', label: 'Keep it overhead 15 min' }], why: ['The line is holding and FT-02 continues mapping', 'Two canyon sectors have gone unswept for 40 minutes'], evidence: [{ label: 'FT-01', unit: 'FT-01' }] },
     { id: 'reviewready', agent: 'notify', at: T_HOLD + 20, level: 'feed', kind: 'note', title: 'The incident log is ready for review', body: 'Every recommendation, decision, dissent and standing-order action is on the record.' },
   ] },
@@ -1011,7 +1027,8 @@ const falsepos = {
     { spec: { id: 'FT-01', kind: 'drone', name: 'Kite', altitudeFt: 1200, status: 'active', detail: 'Canyon sweep', position: sweep[0], patrol: { path: sweep, speedMps: 22 } }, provenance: meas('Telemetry'),
       info: [{ at: -5, data: { battery: 78, role: 'Patrol', payload: 'EO/IR gimbal' } }],
       patches: [{ at: 'B', spec: { patrol: null, position: standoff(sDet, 20, 260), altitudeFt: 400, orbitRadius: 90, orbitPeriodS: 60, detail: 'Orbit · detection', gimbal: { target: sDet, tempC: 340, targetId: 'DET-4' } } },
-        { at: '@answer:dismiss:close', spec: { patrol: { path: sweep, speedMps: 22 }, altitudeFt: 1200, orbitRadius: 0, gimbal: null, detail: 'Canyon sweep (released)' } }] },
+        { at: '@answer:dismiss:close', spec: { patrol: { path: sweep, speedMps: 22 }, altitudeFt: 1200, orbitRadius: 0, gimbal: null, detail: 'Canyon sweep (released)' } },
+        { at: '@answer:dismiss:watch+20', spec: { patrol: { path: sweep, speedMps: 22 }, altitudeFt: 1200, orbitRadius: 0, gimbal: null, detail: 'Canyon sweep (20 min watch complete)' } }] },
   ],
   telemetry: [
     { at: 'A', values: { status: { value: 'Normal fire weather', level: 'ok', basis: 'authored', source: 'NWS (exercise inject)' }, wind: W_('ENE 9 mph', 247), rh: W_('28%'), temp: W_('57°F'), fuel: W_('1-h 9% · ERC 44'), incident: { value: 'No incident', level: 'ok', basis: 'authored', source: 'CAD' } } },
@@ -1037,8 +1054,8 @@ const falsepos = {
       evidence: [{ label: 'Registered plot', layers: ['burn-plot'], point: r2(fpPlot) }], dock: ['feed'] },
     { id: 'closed', agent: 'recon', at: '@answer:dismiss:close+0.2', level: 'feed', kind: 'note', milestone: 'Resolved', title: 'Closed as permitted burn AU-2214',
       body: 'No engines rolled, no report sent — the permit covers the burn. The registry match, the EO look and your call are all on the record.' },
-    { id: 'watchdone', agent: 'recon', when: '@answer:dismiss:watch', at: '@answer:dismiss:watch+15', level: 'feed', kind: 'note', milestone: 'Resolved', title: 'Plot burned out within permit bounds',
-      body: 'FT-01 watched it to the end: no spread past the control line. Closed.' },
+    { id: 'watchdone', agent: 'recon', when: '@answer:dismiss:watch', at: '@answer:dismiss:watch+20', level: 'feed', kind: 'note', milestone: 'Resolved', title: 'Plot burned out within permit bounds (20 min watch complete)',
+      body: 'FT-01 watched it through the 20-minute window and returned to sweep: no spread past the control line. Closed.' },
     { id: 'watchopen', agent: 'recon', at: 12, unless: '@answer:dismiss', level: 'feed', kind: 'note', title: 'Window closed unanswered — staying on watch',
       body: 'You did not close it, so I did not either. FT-01 stays on the plot; silence keeps the watch, it never closes an incident.' },
     { id: 'confirmwrong', agent: 'recon', when: '@answer:detect:confirm', at: '@answer:detect:confirm+0.8', level: 'feed', kind: 'note', title: 'The confirmed heat is the permitted plot',

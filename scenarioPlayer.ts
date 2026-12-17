@@ -19,7 +19,7 @@
  *    that has not happened resolves to +Infinity, so whatever hangs off it does not exist.
  *  - The engine is driven only through its public API. No runtime imports.
  */
-import type { Engine, LayerState, LineOverlaySpec, OverlaySpec, UnitSpec, Vec2 } from './terrainEngine.js';
+import type { Engine, LabelsOverlaySpec, LayerState, LineOverlaySpec, OverlaySpec, UnitSpec, Vec2 } from './terrainEngine.js';
 
 /**
  * Scene minutes; a phase id ("D", "D+2"); a decision ("@authorize", "@answer:item:option+10");
@@ -50,7 +50,7 @@ export interface PhaseDef {
   /** Shell affordances for this phase (e.g. 'authorize', 'approve', 'reject'). */
   actions?: string[];
   /** A gated action waiting on the operator; it lapses at `expires` (silence is never approval). */
-  gate?: { label: string; expires: number };
+  gate?: { label: string; expires: number; item?: string };
 }
 
 export interface TimedLayer {
@@ -104,6 +104,10 @@ interface DecisionBase {
   by?: Actor;
   /** Script only: applies if this reference has happened by `at` (e.g. no draft without a plan). */
   when?: TimeRef;
+  /** Script only: skip when the active primary route already matches this id. */
+  unlessPrimary?: string;
+  /** Draft expiry time (after which an unapproved draft is no longer actionable). */
+  expires?: TimeRef;
   /** Script only: the decision's time is this reference (e.g. "@answer:escalate:hold+7"), not `at`. */
   atRef?: TimeRef;
 }
@@ -117,8 +121,17 @@ export type Decision = DecisionBase &
     | { kind: 'answer'; item: string; option: string; note?: string }
   );
 
+export interface DecisionSnapshot {
+  primary: string | null;
+  authorizedRoute: string | null;
+  planVersion: number;
+  draftRoute: string | null;
+  prePrimary: string | null;
+  prePlanVersion: number;
+}
+
 /** A decision in force, with where it came from. */
-export type AppliedDecision = Decision & { source: 'script' | 'operator'; actor: Actor };
+export type AppliedDecision = Decision & { source: 'script' | 'operator'; actor: Actor; snapshot?: DecisionSnapshot };
 
 export interface TelemetryValue {
   value: string;
@@ -181,7 +194,13 @@ export interface PlayerState {
   phaseIndex: number;
   phase: PhaseDef;
   primary: string | null;
-  draft: { route: string; by?: string; note?: string } | null;
+  /** Committed primary route at initial authorization or latest approved revision (null while un-authorized). */
+  authorizedRoute: string | null;
+  /** Monotonic plan version: 0 = proposed, 1 = initial authorization, 2+ = approved revision. */
+  planVersion: number;
+  draft: { route: string; by?: string; note?: string; at?: number; expiresAt?: number | null } | null;
+  /** Outcome of the latest revision lifecycle on top of an authorized plan. */
+  revisionOutcome: 'none' | 'pending' | 'approved' | 'rejected' | 'expired';
   committed: boolean;
   /** When the plan was authorized (scene minutes), if it has been. */
   committedT: number | null;
@@ -200,7 +219,10 @@ interface Resolved {
   layers: Map<string, { spec: OverlaySpec; sig: string; state: LayerState; group: string; name?: string; provenance?: Provenance; since: number; updated: number }>;
   units: { list: UnitSpec[]; sig: string; meta: UnitState[] };
   primary: string | null;
+  authorizedRoute: string | null;
+  planVersion: number;
   draft: PlayerState['draft'];
+  revisionOutcome: PlayerState['revisionOutcome'];
 }
 
 /** Decisions in force at a time, and the references they resolve. */
@@ -220,6 +242,7 @@ export class ScenarioPlayer {
   private applied = new Map<string, { sig: string; state: LayerState }>();
   private unitSig = '';
   private listeners = new Map<PlayerEvent, Set<(s: PlayerState) => void>>();
+  private truncateListeners = new Set<(t: number) => void>();
   private offs: (() => void)[] = [];
   private fadeMs = 0;
   private lastPhase = -1;
@@ -244,7 +267,6 @@ export class ScenarioPlayer {
     this.t = situation.phases[opts.phase ?? 0]?.t ?? situation.clock.start;
     this.offs.push(
       engine.on('time', (t: number) => this.onTime(t)),
-      engine.on('lighting', () => this.updateTimeLabel()),
       engine.on('pip', (p: { open: boolean }) => {
         if (!p.open) this.feedByDirector = false;
       }),
@@ -288,7 +310,8 @@ export class ScenarioPlayer {
     for (let k = i; k >= 0; k--) {
       const g = phases[k].gate;
       if (!g) continue;
-      gate = { ...g, open: !committed && t < g.expires - 1e-6 && t >= this.phaseStartIn(k, c) - 1e-6 };
+      const answered = !!g.item && c.applied.some((a) => a.kind === 'answer' && a.item === g.item && a.at <= t + 1e-6);
+      gate = { ...g, open: !committed && !answered && t < g.expires - 1e-6 && t >= this.phaseStartIn(k, c) - 1e-6 };
       break;
     }
     const ct = this.committedTime(c);
@@ -297,7 +320,10 @@ export class ScenarioPlayer {
       phaseIndex: i,
       phase: phases[i],
       primary: r.primary,
+      authorizedRoute: r.authorizedRoute,
+      planVersion: r.planVersion,
       draft: r.draft,
+      revisionOutcome: r.revisionOutcome,
       committed,
       committedT: committed && Number.isFinite(ct) ? ct : null,
       playing: this.playing,
@@ -385,6 +411,12 @@ export class ScenarioPlayer {
     this.changed(0);
   }
 
+  /** Pure route & plan-version state at any scene time `t` (safe for Review/History queries). */
+  routeSummary(t = this.t) {
+    const c = this.ctx(t);
+    return { ...this.routeState(c), committed: this.committedAt(t) };
+  }
+
   answerOf(item: string, t = this.t): (AppliedDecision & { kind: 'answer' }) | null {
     for (const d of this.ctx(t).applied) if (d.kind === 'answer' && d.item === item) return d;
     return null;
@@ -411,6 +443,9 @@ export class ScenarioPlayer {
     if (!frames.length) return null;
     let out: unknown = undefined;
     for (const f of frames) out = mergeBoard(out, f.b.data);
+    if (name === 'evac' && out && typeof out === 'object' && this.situation.routes) {
+      out = syncEvacBoard(out as Record<string, unknown>, this.resolve(t), c, t, (ref) => this.refIn(ref, c, Infinity), this.committedAt(t));
+    }
     return out as T;
   }
 
@@ -506,6 +541,11 @@ export class ScenarioPlayer {
     return () => set!.delete(fn);
   }
 
+  onTruncate(fn: (t: number) => void): () => void {
+    this.truncateListeners.add(fn);
+    return () => this.truncateListeners.delete(fn);
+  }
+
   /** Removes everything this player put on the engine. */
   dispose(): void {
     if (this.disposed) return;
@@ -517,6 +557,7 @@ export class ScenarioPlayer {
     this.engine.setUnits([]);
     if (this.feedByDirector) this.engine.closeDronePip();
     this.listeners.clear();
+    this.truncateListeners.clear();
   }
 
   // ------------------------------------------------------------------ decisions and references
@@ -530,7 +571,11 @@ export class ScenarioPlayer {
       ...this.overrides.map((d, i) => ({ d, o: 1e6 + i, source: 'operator' as const })),
     ]
       .filter((e) => e.d.at <= t + 1e-6)
-      .sort((a, b) => a.d.at - b.d.at || a.o - b.o);
+      .sort((a, b) => {
+        const dt = a.d.at - b.d.at;
+        if (Math.abs(dt) >= 1e-6) return dt;
+        return (a.d.kind === 'answer' ? 1 : 0) - (b.d.kind === 'answer' ? 1 : 0) || a.o - b.o;
+      });
     const c: Ctx = { t, applied: [], cache: new Map() };
     for (const e of evs) {
       const d = e.d;
@@ -540,6 +585,7 @@ export class ScenarioPlayer {
         c.cache.clear();
         if (this.refIn(d.when, c, Infinity) > d.at + 1e-6) continue;
       }
+      if (d.kind === 'draft' && d.unlessPrimary && this.routeState(c).primary === d.unlessPrimary) continue;
       // A question is answered once and a plan authorized once: the earliest decision wins.
       if (d.kind === 'answer' && c.applied.some((a) => a.kind === 'answer' && a.item === d.item)) continue;
       if (d.kind === 'authorize' && c.applied.some((a) => a.kind === 'authorize')) continue;
@@ -554,7 +600,16 @@ export class ScenarioPlayer {
       if (!(at <= t + 1e-6) || (actor === 'operator' && !this._autopilot)) continue;
       if (d.kind === 'answer' && c.applied.some((a) => a.kind === 'answer' && a.item === d.item)) continue;
       c.applied.push({ ...d, at, source: 'script', actor } as AppliedDecision);
-      c.applied.sort((a, b) => a.at - b.at);
+      c.applied.sort((a, b) => {
+        const dt = a.at - b.at;
+        if (Math.abs(dt) >= 1e-6) return dt;
+        return (a.kind === 'answer' ? 1 : 0) - (b.kind === 'answer' ? 1 : 0);
+      });
+    }
+    c.cache.clear();
+    const acc = this.initRouteState();
+    for (const d of c.applied) {
+      d.snapshot = this.stepRouteState(acc, d, c);
     }
     c.cache.clear();
     this.ctxCache = c;
@@ -628,21 +683,92 @@ export class ScenarioPlayer {
     return out;
   }
 
-  private routeState(c: Ctx) {
-    let primary = this.situation.routes?.primary ?? null;
-    let draft: PlayerState['draft'] = null;
-    for (const d of c.applied) {
-      if (d.kind === 'primary') {
-        primary = d.route;
-        draft = null;
-      } else if (d.kind === 'draft') {
-        draft = d.route !== primary ? { route: d.route, by: d.actor, note: d.note } : null;
-      } else if (d.kind === 'approve') {
-        if (draft) primary = draft.route;
-        draft = null;
-      } else if (d.kind === 'reject') draft = null;
+  private initRouteState(): {
+    primary: string | null;
+    authorizedRoute: string | null;
+    planVersion: number;
+    draft: PlayerState['draft'];
+    draftExpires: number;
+    revisionOutcome: PlayerState['revisionOutcome'];
+  } {
+    return {
+      primary: this.situation.routes?.primary ?? null,
+      authorizedRoute: null,
+      planVersion: 0,
+      draft: null,
+      draftExpires: Infinity,
+      revisionOutcome: 'none',
+    };
+  }
+
+  private stepRouteState(
+    acc: ReturnType<ScenarioPlayer['initRouteState']>,
+    d: AppliedDecision,
+    c: Ctx,
+  ): DecisionSnapshot {
+    if (acc.draft && d.at >= acc.draftExpires - 1e-6) {
+      acc.draft = null;
+      acc.draftExpires = Infinity;
+      acc.revisionOutcome = 'expired';
     }
-    return { primary, draft };
+    const prePrimary = acc.primary;
+    const prePlanVersion = acc.planVersion;
+    if (d.kind === 'primary') {
+      acc.primary = d.route;
+      acc.draft = null;
+      acc.draftExpires = Infinity;
+    } else if (d.kind === 'authorize') {
+      if (acc.planVersion === 0) {
+        acc.authorizedRoute = acc.primary;
+        acc.planVersion = 1;
+      }
+    } else if (d.kind === 'draft') {
+      const exp = d.expires !== undefined ? this.refIn(d.expires, c, Infinity) : Infinity;
+      if (d.route !== acc.primary && (!d.unlessPrimary || acc.primary !== d.unlessPrimary)) {
+        acc.draft = { route: d.route, by: d.actor, note: d.note, at: d.at, expiresAt: Number.isFinite(exp) ? exp : null };
+        acc.draftExpires = exp;
+        acc.revisionOutcome = 'pending';
+      }
+    } else if (d.kind === 'approve') {
+      if (acc.draft) {
+        acc.primary = acc.draft.route;
+        acc.authorizedRoute = acc.primary;
+        acc.planVersion = Math.max(2, acc.planVersion + 1);
+        acc.revisionOutcome = 'approved';
+      }
+      acc.draft = null;
+      acc.draftExpires = Infinity;
+    } else if (d.kind === 'reject') {
+      if (acc.draft) acc.revisionOutcome = 'rejected';
+      acc.draft = null;
+      acc.draftExpires = Infinity;
+    }
+    return {
+      primary: acc.primary,
+      authorizedRoute: acc.authorizedRoute,
+      planVersion: acc.planVersion,
+      draftRoute: acc.draft?.route ?? null,
+      prePrimary,
+      prePlanVersion,
+    };
+  }
+
+  private routeState(c: Ctx) {
+    const acc = this.initRouteState();
+    for (const d of c.applied) {
+      this.stepRouteState(acc, d, c);
+    }
+    if (acc.draft && c.t >= acc.draftExpires - 1e-6) {
+      acc.draft = null;
+      acc.revisionOutcome = 'expired';
+    }
+    return {
+      primary: acc.primary,
+      authorizedRoute: acc.authorizedRoute,
+      planVersion: acc.planVersion,
+      draft: acc.draft,
+      revisionOutcome: acc.revisionOutcome,
+    };
   }
 
   // ------------------------------------------------------------------ resolution
@@ -650,7 +776,8 @@ export class ScenarioPlayer {
   private resolve(t: number): Resolved {
     if (this.resolved && this.resolved.t === t && this.resolved.ver === this.ver) return this.resolved.r;
     const c = this.ctx(t);
-    const { primary, draft } = this.routeState(c);
+    const { primary, authorizedRoute, planVersion, draft, revisionOutcome } = this.routeState(c);
+    const committed = this.committedAt(t);
     const start = this.situation.clock.start;
     const defs = new Map((this.situation.routes?.defs ?? []).map((d) => [d.id, d]));
     const layers: Resolved['layers'] = new Map();
@@ -711,6 +838,14 @@ export class ScenarioPlayer {
       }
       layers.set(L.id, { spec: { ...spec, state } as OverlaySpec, sig: `${pk}|${role}`, state, group: L.group, name: L.name, provenance: L.provenance, since, updated });
     }
+    const routeLabels = layers.get('route-labels');
+    if (routeLabels && routeLabels.spec.type === 'labels') {
+      const cutSpec = layers.get('cut-marker')?.spec as { title?: string } | undefined;
+      const cutProj = !!cutSpec;
+      const cutElapsed = !!cutSpec && /ELAPSED|ROAD CUT/i.test(cutSpec.title ?? '');
+      const relabeled = labelRoutes(routeLabels.spec.items, primary, draft, committed, planVersion, cutProj, cutElapsed);
+      layers.set('route-labels', { ...routeLabels, spec: { ...routeLabels.spec, items: relabeled.items }, sig: `${routeLabels.sig}${relabeled.sig}` });
+    }
     const list: UnitSpec[] = [];
     const sigs: string[] = [];
     const meta: UnitState[] = [];
@@ -739,7 +874,7 @@ export class ScenarioPlayer {
       const end = spec.track?.length ? spec.track[spec.track.length - 1].t : undefined;
       meta.push({ id: spec.id, kind: spec.kind, name: spec.name, type: spec.type, status: spec.status, detail: spec.detail, altitudeFt: spec.altitudeFt, arrives: end !== undefined && end > t ? end : undefined, provenance: U.provenance, info });
     }
-    const r: Resolved = { layers, units: { list, sig: sigs.join(','), meta }, primary: this.situation.routes ? primary : null, draft };
+    const r: Resolved = { layers, units: { list, sig: sigs.join(','), meta }, primary: this.situation.routes ? primary : null, authorizedRoute: this.situation.routes ? authorizedRoute : null, planVersion, draft, revisionOutcome };
     this.resolved = { t, ver: this.ver, r };
     return r;
   }
@@ -799,9 +934,19 @@ export class ScenarioPlayer {
   }
 
   private decide(d: Decision) {
-    // A new decision branches the timeline: later operator decisions no longer apply.
-    this.overrides = this.overrides.filter((o) => o.at <= d.at);
+    // A new decision branches the timeline: later operator decisions and conflicting same-time overrides no longer apply.
+    const conflictsAtSameTime = (o: Decision) => {
+      if (Math.abs(o.at - d.at) > 1e-6) return false;
+      if (d.kind === 'answer') return o.kind === 'answer' && o.item === d.item;
+      if (d.kind === 'primary') return o.kind === 'primary';
+      if (d.kind === 'authorize') return o.kind === 'authorize';
+      if (d.kind === 'draft') return o.kind === 'draft' || o.kind === 'approve' || o.kind === 'reject';
+      if (d.kind === 'approve' || d.kind === 'reject') return o.kind === 'approve' || o.kind === 'reject';
+      return false;
+    };
+    this.overrides = this.overrides.filter((o) => o.at <= d.at + 1e-6 && !conflictsAtSameTime(o));
     this.overrides.push(d);
+    this.truncateListeners.forEach((fn) => fn(d.at));
     this.changed(450);
   }
 
@@ -826,11 +971,11 @@ export class ScenarioPlayer {
     this.engine.setTimeLabel(this.wallClock(this.t, true));
   }
 
-  /** "JAN 14 · 03:47 PST" for the scene time (variant epoch per lighting mode). */
+  /** Fixed incident wall clock ("Jan 14 · 03:47 PST"): decoupled from UI theme or visual lighting. */
   wallClock(t: number, upper = false): string {
     const e = this.situation.meta.epoch;
     if (!e) return formatT(t);
-    const iso = typeof e === 'string' ? e : e[this.engine.getLighting()];
+    const iso = typeof e === 'string' ? e : (e.night ?? e.day);
     const off = /([+-])(\d\d):?(\d\d)$/.exec(iso);
     const offMin = off ? (off[1] === '-' ? -1 : 1) * (Number(off[2]) * 60 + Number(off[3])) : 0;
     const d = new Date(Date.parse(iso) + (t + offMin) * 60000);
@@ -845,6 +990,128 @@ export class ScenarioPlayer {
     const s = this.getState();
     set.forEach((fn) => fn(s));
   }
+}
+
+function labelRoutes(
+  items: LabelsOverlaySpec['items'],
+  primary: string | null,
+  draft: PlayerState['draft'],
+  committed: boolean,
+  planVersion: number,
+  cutProj: boolean,
+  cutElapsed: boolean,
+) {
+  const verTag = committed ? ` (v${Math.max(1, planVersion)})` : '';
+  const tag = (routeId: 'route-a' | 'route-b') => {
+    const isPrim = primary === routeId;
+    if (draft?.route === routeId) return `STAGED DRAFT · ${routeId === 'route-b' ? 'NORTH REROUTE' : 'SOUTH ROUTE'}`;
+    if (!committed) return isPrim ? 'PROPOSED PRIMARY · OPEN' : 'PROPOSED ALTERNATE · OPEN';
+    if (routeId === 'route-a' && cutElapsed) {
+      return isPrim ? `PRIMARY${verTag} · CUT ELAPSED (UNCONFIRMED)` : planVersion >= 2 && primary === 'route-b' ? `LOWER${verTag} · UPPER CUT ELAPSED` : 'ALTERNATE · UPPER CUT ELAPSED';
+    }
+    if (routeId === 'route-a' && cutProj) {
+      return isPrim ? `AUTHORIZED PRIMARY${verTag} · CUT PROJECTED` : planVersion >= 2 && primary === 'route-b' ? `LOWER${verTag} · UPPER CUT PROJECTED` : 'ALTERNATE · CUT PROJECTED';
+    }
+    if (planVersion >= 2 && primary === 'route-b') {
+      return routeId === 'route-b' ? `AUTHORIZED NORTH${verTag} · OPEN` : `LOWER CANYON${verTag} · OPEN`;
+    }
+    return isPrim ? `AUTHORIZED PRIMARY${verTag}` : 'AVAILABLE ALTERNATE · OPEN';
+  };
+  const next = items.map((it) => {
+    if (/ROUTE A/i.test(it.text)) return { ...it, text: `ROUTE A → PCH WEST · ${tag('route-a')}` };
+    if (/ROUTE B/i.test(it.text)) return { ...it, text: `ROUTE B → MULHOLLAND · ${tag('route-b')}` };
+    return it;
+  });
+  return { items: next, sig: `|rl:${primary ?? ''}:${draft?.route ?? ''}:${committed ? 1 : 0}:${planVersion}:${cutProj ? 1 : 0}:${cutElapsed ? 1 : 0}` };
+}
+
+function syncEvacBoard(
+  board: Record<string, unknown>,
+  r: Resolved,
+  _c: Ctx,
+  t: number,
+  refIn: (ref: TimeRef) => number,
+  committed: boolean,
+): Record<string, unknown> {
+  const routes = Array.isArray(board.routes) ? (board.routes as Array<Record<string, unknown>>).map((row) => ({ ...row })) : [];
+  const prim = r.primary ?? 'route-a';
+  const ver = committed ? `v${Math.max(1, r.planVersion)}` : null;
+  const cutSpec = r.layers.get('cut-marker')?.spec as { title?: string } | undefined;
+  const hasCutProj = !!cutSpec || r.layers.has('route-a-cut');
+  const cutTimeElapsed = !!cutSpec && /ELAPSED|ROAD CUT/i.test(cutSpec.title ?? '');
+  const projMatch = /T\+\d+:\d+/.exec(cutSpec?.title ?? '');
+  const projTime = projMatch?.[0] ?? 'T+1:55';
+  for (const row of routes) {
+    const id = String(row.id ?? '');
+    if (id !== 'route-a' && id !== 'route-b') continue;
+    const isPrim = prim === id;
+    const isDraft = r.draft?.route === id;
+    if (!committed) {
+      row.status = isPrim ? 'Proposed primary · road open' : 'Proposed alternate · road open';
+      row.level = isPrim ? 'info' : 'muted';
+    } else if (id === 'route-a') {
+      if (isDraft) {
+        row.status = 'Staged draft · south route';
+        row.level = 'warn';
+      } else if (cutTimeElapsed) {
+        row.status = isPrim
+          ? `Authorized (${ver}) · cut forecast elapsed (unconfirmed)`
+          : r.planVersion >= 2 && prim === 'route-b'
+            ? `Lower canyon (${ver}) · upper cut elapsed (unconfirmed)`
+            : `Alternate · upper cut elapsed (unconfirmed)`;
+        row.level = 'bad';
+      } else if (hasCutProj) {
+        row.status = isPrim
+          ? `Authorized primary (${ver}) · cut projected ${projTime} (model)`
+          : r.planVersion >= 2 && prim === 'route-b'
+            ? `Lower canyon (${ver}) · upper cut projected ${projTime} (model)`
+            : `Available alternate · upper cut projected ${projTime} (model)`;
+        row.level = 'warn';
+      } else if (r.planVersion >= 2 && prim === 'route-b') {
+        row.status = `Lower canyon (${ver}) · open below hairpin`;
+        row.level = 'ok';
+      } else {
+        row.status = isPrim ? `Authorized primary (${ver}) · road open` : 'Available alternate · road open';
+        row.level = isPrim ? 'ok' : 'muted';
+      }
+    } else if (id === 'route-b') {
+      if (isDraft) {
+        row.status = 'Staged draft · upper canyon north · open';
+        row.level = 'warn';
+      } else if (r.planVersion >= 2 && prim === 'route-b') {
+        row.status = `Authorized primary · upper canyon (${ver}) · road open`;
+        row.level = 'ok';
+      } else {
+        row.status = isPrim ? `Authorized primary (${ver}) · road open` : 'Available alternate · road open';
+        row.level = isPrim ? 'ok' : 'muted';
+      }
+    }
+  }
+  const routeLabel = prim === 'route-b' ? 'Route B (north split)' : 'Route A (south to PCH)';
+  const authAt = refIn('@authorize');
+  const orderAt = refIn('@authorize+0.25');
+  const approveAt = refIn('@approve');
+  const approveOrderAt = refIn('@approve+0.3');
+  let status = String(board.status ?? 'proposed');
+  let alerts = board.alerts && typeof board.alerts === 'object' ? { ...(board.alerts as Record<string, unknown>) } : undefined;
+  if (!committed) {
+    status = 'proposed';
+    if (alerts) alerts.text = `Drafted · ${routeLabel} · not sent`;
+  } else if (t >= authAt - 1e-6 && t < orderAt - 1e-6) {
+    status = 'authorized-pending';
+    alerts = { text: `P-1 ${ver} (${routeLabel}) authorized · awaiting County OES receipt`, level: 'warn' };
+  } else if (Number.isFinite(approveAt) && t >= approveAt - 1e-6 && t < approveOrderAt - 1e-6) {
+    status = 'revision-pending';
+    alerts = { text: `Revision ${ver} (${routeLabel}) approved · awaiting County OES receipt`, level: 'warn' };
+  } else if (alerts && t >= orderAt - 1e-6) {
+    const baseTxt = String(alerts.text ?? '');
+    if (!Number.isFinite(approveAt) || t < approveAt - 1e-6) {
+      alerts.text = `Issued · P-1 ${ver} (${routeLabel}) · ${baseTxt.replace(/^Issued · P-1[^·]*·\s*/i, '')}`;
+    } else if (t >= approveOrderAt - 1e-6) {
+      alerts.text = `Update issued · P-1 ${ver} (${routeLabel}) · ${baseTxt.replace(/^Update (sent|issued)[^·]*·\s*/i, '')}`;
+    }
+  }
+  return { ...board, status, version: ver, primary: prim, routes, ...(alerts ? { alerts } : {}) };
 }
 
 function mergeBoard(a: unknown, b: unknown): unknown {

@@ -387,6 +387,7 @@ export interface Engine {
   setLayerEmphasis(ids: string[] | null, durationMs?: number): void;
   /** The view centres on the region the insets leave uncovered; flyTo frames its range inside it. */
   setViewInsets(insets: Partial<ViewInsets>, durationMs?: number): void;
+  getViewInsets(): ViewInsets;
   getView(): ViewState;
   flyTo(spec: FlyToSpec): void;
   pick(clientX: number, clientY: number): PickResult | null;
@@ -2348,7 +2349,12 @@ const CSS = `
 .tte-marker.is-interactive .tte-mt:hover{filter:brightness(1.25)}
 .tte-iso{transform:translate(-50%,-50%);font:600 10px/1 var(--tte-mono);color:var(--tone);background:rgba(10,14,20,.8);border:1px solid color-mix(in srgb,var(--tone) 55%,transparent);border-radius:3px;padding:2px 5px;white-space:nowrap;transition:opacity .15s}
 .tte-iso.is-clashing{opacity:0}
-.tte-day .tte-iso{background:rgba(255,255,255,.88)}
+.tte-day .tte-iso{background:rgba(255,255,255,.94);color:#1E2A36;border-color:color-mix(in srgb,var(--tone) 65%,#1E2A36)}
+.tte-day .tte-marker .tte-mt{background:rgba(255,255,255,.94);border-color:rgba(15,23,36,.24);color:#0E131B;box-shadow:0 4px 12px rgba(15,23,36,.12)}
+.tte-day .tte-marker .tte-mt span{color:#4A5565}
+.tte-day .tte-marker.is-proposed .tte-mt{background:rgba(255,255,255,.88);border-style:dashed;border-color:#2E54B8;color:#1E3A8A}
+.tte-day .tte-marker.is-draft .tte-mt{background:rgba(255,255,255,.92);border-style:dashed;border-color:#B4501E;color:#9A3412}
+.tte-day .tte-marker.is-compromised .tte-mt,.tte-day .tte-marker[data-icon=hazard] .tte-mt{background:rgba(255,255,255,.95);border-color:#C42B1E;color:#991B1B}
 .tte-marker[data-icon=staging]{color:#9FB4C8}
 .tte-marker[data-icon=station]{color:#8FA3B8}
 .tte-marker[data-icon=station] .tte-mt{background:rgba(10,14,20,.78);font-weight:500;color:#9FB0C2}
@@ -3083,6 +3089,10 @@ class TacticalTerrainEngine implements Engine {
       this.insetTween = null;
     } else this.insetTween = { from: { ...this.insets }, to, t0: performance.now(), dur: durationMs };
     this.invalidate();
+  }
+
+  getViewInsets(): ViewInsets {
+    return { ...this.insets };
   }
 
   getView(): ViewState {
@@ -3867,30 +3877,33 @@ class TacticalTerrainEngine implements Engine {
     let style = s.style === 'dashed' ? 1 : s.style === 'chevron' ? 2 : 0;
     let dash = s.dash ?? [12, 8], speed = s.speed ?? 24, hollow = 0;
     if (st === 'proposed') {
-      // Redundant plan-state encoding (B2): proposed is dashed + hollow against committed
-      // solid, so the distinction survives stress, projectors and colour-vision deficiency.
+      // Redundant plan-state encoding (B2): proposed primary is wide hollow broken dashes,
+      // proposed alternate is slim short dotted-dashes, so both pattern & hue read unambiguously
+      // in dark & daylight without ever mistaking proposed for authorized chevrons.
       if (s.color === undefined) color = colorLow = PALETTE.proposed;
-      hollow = 1;
-      core = Math.max(core, 4);
-      glow *= 0.5;
+      const isPrimary = (s.width ?? 3) >= 4 || s.style === 'chevron';
+      hollow = isPrimary ? 1 : 0;
+      core = isPrimary ? Math.max(core, 5) : Math.min(core, 2.6);
+      glow = isPrimary ? glow * 0.45 : 0;
       glowOp *= 0.35;
       speed = 0;
       style = 1;
-      dash = [4, 6];
+      dash = isPrimary ? [12, 6] : [3, 6];
     } else if (st === 'draft') {
       color = colorLow = PALETTE.amber;
-      core = Math.max(1.6, core * 0.6);
-      glow = 0;
-      opacity *= 0.62;
+      core = Math.max(2.6, core * 0.72);
+      glow = 2;
+      glowOp = 0.25;
+      opacity *= 0.85;
       style = 1;
-      dash = [16, 10];
+      dash = [14, 7];
     } else if (st === 'compromised') {
       color = colorLow = PALETTE.red;
-      core = Math.max(2.4, core * 0.8);
+      core = Math.max(3.6, core * 0.88);
       glow = Math.min(glow, 3);
-      glowOp = 0.3;
+      glowOp = 0.35;
       style = 1;
-      dash = [7, 6];
+      dash = [6, 5];
     }
     const total = core + glow * 2;
     const mat = line.material as LineMaterial;
@@ -4405,10 +4418,7 @@ class TacticalTerrainEngine implements Engine {
     r.tele.innerHTML = `ALT ${fmtInt(agl)} FT AGL<br>GS ${Math.round(gs)} KT<br>HDG ${String(Math.round(g.heading) % 360).padStart(3, '0')}°<br>PITCH ${g.pitch < 0 ? '−' : ''}${Math.abs(Math.round(g.pitch))}°`;
     const { lat, lon } = this.geo.toLatLon(g.tgt[0], g.tgt[1]);
     r.spiline.innerHTML = `SPI ${this.geo.format(lat, lon)}<br><span class="dim">RNG ${fmtInt(g.range)} M · ELEV ${fmtInt(g.tz - 1)} M</span>`;
-    // Sensor freshness (G2): LINK % presents the feed's existing RSSI on a linear
-    // −90…−30 dBm scale. The pip carries no frame-age source, so AGE is honestly absent.
-    const linkPct = clamp(Math.round(((90 + -63) / 60) * 100), 0, 100);
-    r.right.innerHTML = `BAT 69%<br>LNK −63 DBM · LINK ${linkPct}%<br>ZOOM ${pip.zoom.toFixed(1)}× · ${Math.round(g.hfov)}° FOV`;
+    r.right.textContent = `Zoom ${pip.zoom.toFixed(1)}× · ${Math.round(g.hfov)}° FOV`;
     if (r.zoom) r.zoom.textContent = `${pip.zoom.toFixed(1)}×`;
     pip.el.classList.toggle('is-compact', rect.w < 420);
     r.pmark.textContent = `◂ ${g.pitch < 0 ? '−' : ''}${Math.abs(Math.round(g.pitch))}°`;

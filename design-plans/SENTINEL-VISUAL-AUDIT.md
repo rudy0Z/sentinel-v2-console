@@ -1,0 +1,92 @@
+# Sentinel visual audit and discussion plan
+
+25 November 2026 · Working tree based on `53a15a1`
+
+**Keep the crew deck, the terrain and a dedicated place for TALON. Make each answer a different operator question.** The deck gives the condition at a glance and opens the relevant evidence. The map locates that evidence. TALON explains what changed, presents a recommendation and tracks the next owner. After-action review lets the operator reconstruct the same incident with a different information hierarchy.
+
+I’m reading “BP” as playback and after-action review. The audit used Chrome captures at 1920 × 1080 and 1280 × 800, the current TypeScript and CSS, 57 FireTrace frames, 32 distinct images from the second reference folder, the original TUFFUI and Bklit catalogs, and Overseer’s documented verification workflow. The visual judgments are heuristic. Room-distance legibility, accessibility conformance, and field performance remain untested. The design notes describe an earlier deck and TALON dock in places. The running console governed this audit.
+
+## What is currently in the console
+
+| Surface | What the working app does | Design judgment |
+| --- | --- | --- |
+| Map and camera | Terrain, roads, unit and sensor markers, fire and route layers, and a drone preview. Evidence controls can point to the map. The preview relocates into Recon and disappears when other deck categories open. | The spatial identity is strong. Keep the selected sensor and its location visible while inspecting related evidence. Define a map safe area when drawers open. |
+| Bottom deck | Five buttons show a label, a headline value, secondary context, and a state. Below 1560 px, the CSS hides both the secondary value and provenance. Each category opens the same 712 × 320 drawer at the left. Its two columns have equal width and each mounts a preassigned widget. | The consistent anchor is worth keeping. At typical widths the interface cuts the context the number needs. Equal columns leave large blank regions in Resources while still clipping its values. |
+| TALON | A voice command lives in the header. The decision card has priority, proposed options, evidence links, and expiry. Thread, Log and Review sit in a separate Activity panel. “Why?” can open that whole panel. | The individual decision card already has a good structure. The split creates two right-hand surfaces and forces the user to assemble one decision across them. |
+| Review | A read-only state for ordinary proposal actions with a compressed timeline, KPI tiles, decision log, hindsight switch, and export. The route acknowledgement remains clickable in the captured review. | The mechanics for replay are present. The visual hierarchy still foregrounds live furniture and totals before the sequence of evidence and decisions. |
+
+[Working deck and panel code](../commandConsole.ts#L1442) · [Breakpoint](../console.css#L938) · [Review capture](../qa/audit-sentinel-components/09-review.png)
+
+On a five-point critique scale, I’d rate **product identity 4**, **visual hierarchy 3**, **information design 2**, **cross-surface interaction 2**, and **visual finish 3**. Sentinel looks authored in its terrain and route language. It loses cohesion where small mono text, dense contours, and multiple surface boundaries all compete. A shared typographic baseline, sans-serif for reading, tabular figures for comparable values, and a quieter map substrate would improve scanning. The highest-impact evidence for the lower scores is semantic disagreement across surfaces and unreliable access to the evidence behind a decision.
+
+## Three findings to resolve first
+
+| Priority | Browser evidence | Proposed change |
+| --- | --- | --- |
+| 1 · Data meaning | During triage, the card says the perimeter and rate are unknown. Fire and Weather already displays 4 ac, using the earliest point of the scenario’s modeled series. The chart draws a fixed widening ±18% envelope. At the plan, Evacuation previews “0 homes” beside a proposed order for 37 households and warning for 345. The zero belongs to a different metric and time horizon. | Make time, source, unit, population, and availability part of the information design. An unavailable estimate gets an explicit state. Any complete range must come from labeled inputs. Separate proposed alert scope, modeled structure exposure within a stated horizon, and confirmed field clearance. |
+| 2 · Decision and evidence split | Opening TALON Activity beside a 376 px card uses about 41% of the viewport at 1920 px and 59% at 1280 px. Opening Resources or Fire removes the small live sensor preview. In Chrome, selecting **Two sources disagree on the heat** and pressing **Why?** opened an explanation for **Plan P-1** instead. | Use one right-side TALON column with a fixed status and decision region. Bind the explanation to the selected proposal by ID. Use the bottom drawer for the evidence itself, with a reserved place for the active feed when it matters. |
+| 3 · History and action share the same furniture | Review shows a route acknowledgement and a disabled draft, and the KPI grid puts Decisions below the fold. The route acknowledgement is clickable and dismisses the card in review. The current ruler weights phase lengths nonlinearly. | Give Review its own layout. Lead with a linear elapsed-time ruler, event lanes, linked evidence, and the selected decision. Show a deliberate comparison between information available at the cursor and what was learned later. Review actions inspect or export a record. Protect live action state when reviewing history. |
+
+[Fire drawer](../qa/audit-sentinel-components/04-fire.png) · [Evacuation drawer](../qa/audit-sentinel-components/06-egress.png) · [TALON plus plan at 1280 px](../qa/audit-sentinel-components/12-thread-1280.png) · [Growth chart source](../commandConsole.ts#L3099)
+
+## What the references contribute
+
+| Reference | Transfer to Sentinel |
+| --- | --- |
+| FireTrace frames 001, 014, 031, 038 and 049 | The strongest reference for review. A map, selected asset, optical/thermal preview, and event ruler tell a story at the same point in time. Use the same selection across camera, map and event log. Keep metrics with other domains, such as elevation over distance, on their own axes. The captures also illustrate the value of a clearer mode label where a live-looking camera sits next to an earlier timestamp. |
+| AERION landscape and mission-concept screens | Borrow the aligned bottom modules and the mission view’s repeated aircraft rows. Let each datum keep the same column and baseline as its peers. Use unequal width inside the common drawer where video and metadata need different space. The glowing terrain and microcharts work as visual presentation. Sentinel’s terrain colors need a specific map meaning. |
+| Light Shot World Risk Map | The subdued basemap leaves contrast for thematic layers and the selected object. Borrow the order of base map, active layer, selected detail, and controls. Keep the categories in the bottom deck, where the operator already looks. |
+| One / getone.one | The compact agent controls give voice and agent state a stable place, then expand into a task view. Use readable states such as listening, checking, and waiting on you. Let a spoken ask resolve to an actual source, map object, or draft. |
+| Overseer | Borrow the quality-control loop described in its repository. Compare rendered screens with design targets using an overlay and a diff. Sentinel needs targets for multiple states and widths. Retain legible type and usable action targets when space is constrained. |
+
+[AERION and Light Shot reference sheet](../qa/ref-a2.png) · [FireTrace reference sheet](../qa/ref-f1.png) · [One](https://getone.one/) · [Overseer design-fidelity workflow](https://github.com/Adeebrq/overseer-dashboard#how-the-design-fidelity-works)
+
+## Proposed live deck
+
+Give each collapsed category a readable condition and a short qualifier. Use the same anchor and header baseline for the open drawer. Give the decision-relevant content the width it needs. Sample labels below are design examples. An “unknown” label is preferable wherever the prototype lacks source data.
+
+| Category | Read without opening | Open drawer |
+| --- | --- | --- |
+| Drone feed | **FT-01 · thermal** / frame age or feed state | Camera and source metadata. Keep the map selection, sensor mode, capture time and clip in sync. Keep an active or pinned preview visible when another source is opened. |
+| Fire and weather | **Spread estimate pending** / current wind, or **Forecast updated** / affected route or location | One legible fire-area or growth chart when available, paired with the wind and assumptions that explain the change. Name the model issue time. Do not backfill evidence before it was available in review. |
+| Evacuation | **Order proposed · Zone 1** / warning scope, or **Route A projected unavailable** / field confirmation status | A zone table and two comparable route rows. Give each quantity its unit and horizon. Model crossing time and clearance time can be paired when both are available and use a consistent time basis. |
+| Resources | **FT-01 return margin low** / available crew or aircraft if relevant | Aircraft and ground units in consistent rows. Prefer assignment, readiness, time to arrival or return margin when supplied. A battery number remains useful alongside its meaning. |
+| Communications | **Dispatch receipt pending** / owner or time since request | Handoff attempts and recipients. Keep contacts accessible. Separate request, acknowledgement, assignment and delivery into individually evidenced states. |
+
+Match the target semantics to real references. The National Wildfire Coordinating Group distinguishes perimeter, infrared heat, closure and evacuation geometries. FlytBase documents battery reserve in relation to returning to the dock. Those distinctions are more important than a map effect or a gauge. [NWCG wildfire event polygon guide](https://fs-prod-nwcg.s3.us-gov-west-1.amazonaws.com/s3fs-public/2023-08/NWCGWildlandFireEventPolygon.pdf) · [FlytBase Fleet Management](https://docs.flytbase.com/in-flight-modules/how-to-manage-your-flight-operations/fleet-management)
+
+## TALON beside the work
+
+- **Quiet watch.** One line names the source or task TALON is monitoring. Voice is reachable in the same place throughout the exercise. Routine autonomous actions enter the activity record with their authority and state.
+- **Investigation.** A spoken request such as “Show the evidence for this call” resolves to a specific source on the map and its matching drawer. Keep a visible fallback and an action to return to the prior view. Preserve operator selection when a background recommendation changes.
+- **Decision.** The current proposal shows what changed, the recommended action, source and timestamp, uncertainty, alternative, and who acts next. The operator opens deeper evidence in place. Name any materially revised proposal before accepting the next input.
+- **Handoff.** The decision turns into a request row with a recipient and status. TALON can follow the workflow and surface an overdue response. Drafts, requests, receipts and assignments have their own states.
+- **Review.** Selecting the decision opens the recommendation and evidence from that time, the operator action and the receipt, when one exists. A separate live-attention cue can return the operator to the active watch.
+
+The design premise is a specialized incident copilot. Its identity comes through the evidence and actions it can surface. In the current prototype, the incident data and default replies are scripted, with an optional model adapter. Keep that implementation status explicit in a portfolio walkthrough. [TALON command entry point](../commandConsole.ts#L2165)
+
+## Component adaptation register
+
+The catalogs are design references. Sentinel’s existing TypeScript, DOM, SVG and Three.js can express the proposed mechanics.
+
+| Library components | Use in Sentinel |
+| --- | --- |
+| TUFFUI **Surface, Tab Panels, Segmented Control, Disclosure, Status Pill, Empty State** | Establish one drawer anatomy, named selected states, direct access to the relevant evidence, and a trustworthy empty state. Use feedback that can be read at the intended distance. [TUFFUI foundations](https://tuffui.com/components) |
+| TUFFUI **Voice Session, Agent Status, Background Agents Panel** | Show microphone/turn state, recognized words and explicit interruptions. Let the active work name the source TALON is checking. Use the transcript as secondary detail. [Voice Session](https://tuffui.com/components/voice-session) · [Background Agents](https://tuffui.com/components/background-agents) |
+| TUFFUI **Agent Question, Source List, Confirmation Card, Artifact Panel** | One proposal states action and recipient, cites the time and source of evidence, and shows alternatives. Open an exact source or inspect a dispatch packet beside its incident. Bind the confirmation to the named proposal and version. [Agent Question](https://tuffui.com/components/agent-question) · [Source List](https://tuffui.com/components/source-list) · [Confirmation Card](https://tuffui.com/components/confirmation-card) |
+| TUFFUI **Handoff Inbox, Message Log, Checkpoint Timeline, File Changes, Data Table** | Structure pending and failed handoffs, review previous and amended route assumptions, and jump to the relevant moment with an event. A review checkpoint navigates history. [Handoff Inbox](https://tuffui.com/components/handoff-inbox) · [Message Log](https://tuffui.com/components/message-log) · [File Changes](https://tuffui.com/components/file-changes) · [Checkpoint Timeline](https://tuffui.com/components/checkpoint-timeline) |
+| Bklit **Composed Chart, Projection Line, Markers, Grid, Legend, Patterns, Band, Reference Area** | First chart candidate. Mark forecast issuance or revision on a time axis. Use manual values for the forecast. Draw a band only when supplied by the model or a labeled scenario comparison. Use reference regions where a real threshold matters. [Composed Chart](https://bklit.com/docs/components/composed-chart) · [Projection Line](https://bklit.com/docs/utility/projection-line) · [Band](https://bklit.com/docs/utility/band) · [Markers](https://bklit.com/docs/utility/markers) |
+| Bklit **Sparkline, Line Chart, Live Line, Bar, Tooltip** | Wind or charge trends need real sample times, clear gaps, and an adjacent unit. Use a stepped line for discrete states. Bars work for comparable route durations. A table works when exact differences matter. Every tooltip value should also be reachable without hover. [Sparkline](https://bklit.com/docs/components/sparkline) · [Line Chart](https://bklit.com/docs/components/line-chart) · [Bar Chart](https://bklit.com/docs/components/bar-chart) |
+| Bklit **Brush, Scatter, Heatmap, Choropleth** | Brush and a keyboard-accessible range in review are the priority. Scatter is appropriate for independently timestamped observations. Heatmap or choropleth earns space only when repeated measurements or comparable area rates exist. Keep missing values distinct. [Brush](https://bklit.com/docs/utility/brush) · [Heatmap](https://bklit.com/docs/components/heatmap-chart) |
+
+Defer trace and evaluation components to an incident review with enough data to explain time spent or compare matched exercises. Hub-and-spoke tool graphs, token meters, rolling numbers, streaming chat, mood avatars, rings, radar, gauges, particle lines, funnels, and 3D analytics add little to the current operator tasks. The existing map earns its 3D treatment when terrain affects a path, sightline or forecast. [TUFFUI full catalog](https://tuffui.com/components) · [Bklit catalog](https://bklit.com/docs/components) · [Bklit chart recipes](https://bklit.com/recipes)
+
+## Discussion and validation sequence
+
+1. **Agree on the information for one live decision.** Draw the 78-second dispatch triage at 1280 × 800 and 1920 × 1080. Show field evidence with the recommendation, the owner, available actions, and evidence gaps. Design the quiet watch and the stale-feed version on the same grid. Agree on the vocabulary for exercise/live, confirmation, projected status, and handoff receipt.
+2. **Set the layout contract.** Explore one right-hand TALON column and one docked evidence drawer. Keep the operator’s place and active source when switching categories or asking a question. Test plan plus evidence, a second pending item, and touch and keyboard paths. Then design the other deck categories from the same grammar.
+3. **Design the review pair.** Use the same decision with aligned event lanes for sources, TALON recommendations, operator choices and dispatch responses. Selecting one event highlights map evidence and moves the shared playhead. Explicitly switch between information available at the time and subsequent information. Preserve event timestamps and the distinction between receipt and assignment.
+4. **Check craft with rendered comparisons.** Keep the shared edges, gutter, header baselines, numeric columns and neutral surface treatments across widths. Compare anchors against reference layouts of Sentinel itself. Show the most important fields without truncation. Test a long incident name, empty data, unknown battery, delayed receipt, conflicting evidence, stale video and route revision. Read the screen at the intended distance. Verify focus, contrasting states and usability with audio off. Check sensor selection across the deck, camera and evidence controls. One triage capture identifies IR on the deck while the PiP HUD identifies EO. [Triage capture](../qa/audit-sentinel-components/02-triage.png) · [Recon capture](../qa/audit-sentinel-components/03-recon.png)
+5. **Evaluate comprehension before building out more charts.** Give someone the live screen without prompting and ask what TALON knows, what changed, and who acts next. In review, ask them to find what was known before the decision and match the event to its evidence. Record where the interface leads to a mistaken inference. Use that result to choose the next iteration. Practical-domain validation is a separate exercise.
+
+For the portfolio, publish two views of the same moment. The live view explains the decision and the constraint. The review view shows how that decision looked with the evidence available at the time. A close-up of the corrected deck labels or the model revision can demonstrate the craft at a scale a reviewer can actually read.
